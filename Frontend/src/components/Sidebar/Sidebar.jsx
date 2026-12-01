@@ -6,80 +6,34 @@ import {
   MdSettings, MdChevronLeft, MdChevronRight } from 'react-icons/md'
 import { useApp } from '../../utils/AppContext'
 
-// A nav entry is either a link or a group of links. `hidden: true` keeps an item
-// out of the sidebar while leaving its route reachable by URL.
+// Flat navigation: every page is its own entry, grouped by heading. No nesting
+// and no disclosure control, so each destination is one click from anywhere.
 //
-// Reporting is a section rather than five siblings because the report pages are
-// variations on one job, and a flat list would read as five unrelated
-// destinations. It is always open - see NavGroup. Report Automation - the
-// existing builder - is the first child, so nothing that worked before is now
-// harder to reach.
+// "Reports" is the report builder (Report Automation) at /reports — a direct
+// item rather than a parent, so the page it used to sit under is now the page
+// itself.
+//
+// Two entries from the reference layout are deliberately absent. This plant has
+// no generation forecast — the archive starts 2026-10-22, too short for the
+// model to be validated honestly — and no user management. A menu item for
+// either would be a promise the application cannot keep, so ADMIN has nothing
+// in it and does not render.
+//
+// `hidden: true` keeps an item out of the sidebar while leaving its route
+// reachable by URL.
 const NAV_ITEMS = [
-  { label: 'Dashboard', path: '/dashboard', icon: MdDashboard, group: 'Operations' },
-  {
-    label: 'Reports', icon: MdBarChart, group: 'Operations',
-    children: [
-      { label: 'Report Automation',     path: '/reports',       icon: MdBarChart },
-      { label: 'DGR Report',            path: '/dgr',           icon: MdAssignment },
-      { label: 'Analytics',             path: '/analytics',     icon: MdAnalytics },
-      { label: 'Preconfigured Reports', path: '/preconfigured', icon: MdTune },
-      { label: 'Scheduled Reports',     path: '/scheduled',     icon: MdSchedule },
-    ],
-  },
-  { label: 'Settings', path: '/settings', icon: MdSettings, group: 'Admin', hidden: true },
+  { label: 'Dashboard',             path: '/dashboard',     icon: MdDashboard, group: 'Operations' },
+  { label: 'Reports',               path: '/reports',       icon: MdBarChart,  group: 'Operations' },
+  { label: 'DGR Reports',           path: '/dgr',           icon: MdAssignment, group: 'Operations' },
+  { label: 'Analytics',             path: '/analytics',     icon: MdAnalytics, group: 'Operations' },
+  { label: 'Preconfigured Reports', path: '/preconfigured', icon: MdTune,      group: 'Operations' },
+  { label: 'Scheduled Reports',     path: '/scheduled',     icon: MdSchedule,  group: 'Monitoring' },
+  { label: 'Settings',              path: '/settings',      icon: MdSettings,  group: 'Admin', hidden: true },
 ]
 
+// A heading with no visible items is skipped, so ADMIN disappears rather than
+// sitting empty.
 const GROUPS = ['Operations', 'Monitoring', 'Admin']
-
-/** A section of links, always open.
- *
- * There is no disclosure control. Five report pages is a short list and it
- * fits, so hiding it behind an arrow only adds a click and a piece of state
- * that can be in the wrong position when the page loads. The heading is a
- * label, not a button: nothing about it invites a click that would do nothing.
- */
-function NavGroup({ item, collapsed }) {
-  // Collapsed to the icon rail there is no room for a heading, so the section
-  // renders as its children's icons - still one click to every page.
-  if (collapsed) {
-    return (
-      <div className="py-0.5">
-        {item.children.map(c => (
-          <NavLink
-            key={c.path}
-            to={c.path}
-            className={({ isActive }) => 'nav-item justify-center px-0' + (isActive ? ' active' : '')}
-            title={c.label}
-          >
-            <c.icon className="text-[17px] flex-shrink-0" />
-          </NavLink>
-        ))}
-      </div>
-    )
-  }
-
-  return (
-    <div>
-      <div className="nav-item cursor-default select-none">
-        <item.icon className="text-[17px] flex-shrink-0" />
-        <span className="text-[13px] truncate">{item.label}</span>
-      </div>
-
-      <div className="ml-[18px] border-l border-ge-border pl-1.5">
-        {item.children.map(c => (
-          <NavLink
-            key={c.path}
-            to={c.path}
-            className={({ isActive }) => 'nav-item' + (isActive ? ' active' : '')}
-          >
-            <c.icon className="text-[15px] flex-shrink-0" />
-            <span className="text-[12px] truncate">{c.label}</span>
-          </NavLink>
-        ))}
-      </div>
-    </div>
-  )
-}
 
 export default function Sidebar() {
   const { sidebarCollapsed, setSidebarCollapsed } = useApp()
@@ -115,26 +69,22 @@ export default function Sidebar() {
                   {group}
                 </div>
               )}
-              {items.map(item =>
-                item.children ? (
-                  <NavGroup key={item.label} item={item} collapsed={sidebarCollapsed} />
-                ) : (
-                  <NavLink
-                    key={item.path}
-                    to={item.path}
-                    className={({ isActive }) =>
-                      'nav-item' + (isActive ? ' active' : '') +
-                      (sidebarCollapsed ? ' justify-center px-0' : '')
-                    }
-                    title={sidebarCollapsed ? item.label : undefined}
-                  >
-                    <item.icon className="text-[17px] flex-shrink-0" />
-                    {!sidebarCollapsed && (
-                      <span className="text-[13px] truncate">{item.label}</span>
-                    )}
-                  </NavLink>
-                )
-              )}
+              {items.map(item => (
+                <NavLink
+                  key={item.path}
+                  to={item.path}
+                  className={({ isActive }) =>
+                    'nav-item' + (isActive ? ' active' : '') +
+                    (sidebarCollapsed ? ' justify-center px-0' : '')
+                  }
+                  title={sidebarCollapsed ? item.label : undefined}
+                >
+                  <item.icon className="text-[17px] flex-shrink-0" />
+                  {!sidebarCollapsed && (
+                    <span className="text-[13px] truncate">{item.label}</span>
+                  )}
+                </NavLink>
+              ))}
             </div>
           )
         })}
