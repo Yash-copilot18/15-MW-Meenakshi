@@ -109,7 +109,14 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
     allow_headers=["*"],
-    expose_headers=["X-Total-Count", "Content-Disposition"],
+    # A header the browser may READ must be listed here. CORSMiddleware sets
+    # Access-Control-Expose-Headers from this list and overwrites whatever an
+    # individual response put there, so the CSV export's X-Report-* headers were
+    # invisible to JavaScript until they were added.
+    expose_headers=[
+        "X-Total-Count", "Content-Disposition",
+        "X-Report-Filename", "X-Report-Path", "X-Report-Store-Error",
+    ],
 )
 
 
@@ -139,11 +146,12 @@ async def generic_exception_handler(_r: Request, exc: Exception):
 
 
 # ── Routers ───────────────────────────────────────────────────────────────────
-from app.routers import health, dashboard, reports_v2       # noqa: E402
+from app.routers import health, dashboard, reports_v2, saved_reports   # noqa: E402
 
 app.include_router(health.router)
 app.include_router(dashboard.router,  prefix="/api/v1")
 app.include_router(reports_v2.router, prefix="/api/v1")
+app.include_router(saved_reports.router, prefix="/api/v1")
 
 
 @app.get("/", tags=["Health"], summary="Who this installation is")

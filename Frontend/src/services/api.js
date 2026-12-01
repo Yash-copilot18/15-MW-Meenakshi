@@ -162,31 +162,45 @@ export const downloadExcelExportJob = (jobId) =>
 export const exportProgressUrl = (jobId) =>
   `${api.defaults.baseURL}/api/v1/reports-v2/export/progress/${jobId}`
 
-// ── Single-request streaming export (T1 Isolation) ──────────────────────────
-// Prepare stashes the request server-side and returns a job id; the browser then
-// downloads the streaming GET URL natively (straight to disk — never buffered in
-// JS memory) while the same job feeds the SSE progress stream above.
-export const prepareExcelStreamJob = (payload) =>
-  api.post('/api/v1/reports-v2/export/excel/stream/prepare', payload)
+// ── Four-sheet workbook export ──────────────────────────────────────────────
+// ONE workbook with exactly four worksheets — Inverter, SMB, MFM, IDT. The
+// backend builds it, writes it into reports/excel/ and returns JSON describing
+// the stored file; the browser then downloads it from `download_url`. The file
+// therefore outlives the tab, and a failed save is a real error rather than a
+// silent one.
+//
+// Set `include_all_types: true` on the payload to fill the other three sheets
+// from their own tables as well.
+export const exportReportWorkbook = (payload) =>
+  api.post('/api/v1/reports-v2/export/workbook', payload, { timeout: EXPORT_TIMEOUT })
 
-export const exportStreamUrl = (jobId) =>
-  `${api.defaults.baseURL}/api/v1/reports-v2/export/excel/stream/${jobId}`
+// Absolute URL of a report already on the backend's disk ('excel' | 'csv').
+export const storedReportUrl = (kind, filename) =>
+  `${api.defaults.baseURL}/api/v1/reports-v2/export/file/${kind}/${encodeURIComponent(filename)}`
 
-// Direct-to-Downloads export (T1/T2 Isolation): the backend builds each device
-// report in parallel and saves each .xlsx into the Downloads folder as it finishes
-// (no ZIP, no browser download). Returns a job id; progress via exportProgressUrl.
-export const startExcelToDownloads = (payload) =>
-  api.post('/api/v1/reports-v2/export/excel/to-downloads', payload)
+export const fetchStoredReport = (kind, filename) =>
+  api.get(`/api/v1/reports-v2/export/file/${kind}/${encodeURIComponent(filename)}`,
+          { responseType: 'blob', timeout: EXPORT_TIMEOUT })
 
-// Folder exports (NEW, additive): one Excel file per unit, organised into folders on
-// the server's disk. Progress is reported over the same SSE endpoint (exportProgressUrl).
-//   Tracker → <TRACKER_EXPORT_DIR>\Tracker{n}\Tags_{a}_{b}.xlsx
-//   SMB     → <SMB_EXPORT_DIR>\INV{n}\SCB{k}.xlsx
-export const startTrackerFolderExport = (payload) =>
-  api.post('/api/v1/reports-v2/export/trackers/to-folders', payload)
+export const listStoredReports = (kind = 'excel', limit = 50) =>
+  api.get('/api/v1/reports-v2/export/files', { params: { kind, limit } })
 
-export const startSmbFolderExport = (payload) =>
-  api.post('/api/v1/reports-v2/export/smb/to-folders', payload)
+// CSV export, keeping the RESPONSE HEADERS. The shared instance's interceptor
+// returns only `res.data`, which would throw away X-Report-Filename / X-Report-Path
+// — the very thing that says where the backend stored the copy. So this one call
+// goes through a bare axios instance and returns { blob, filename, path, error }.
+const rawApi = axios.create({ baseURL: api.defaults.baseURL, timeout: EXPORT_TIMEOUT })
+
+export const exportReportCSVStored = async (payload) => {
+  const res = await rawApi.post('/api/v1/reports-v2/export/csv', payload,
+                                { responseType: 'blob' })
+  return {
+    blob:     res.data,
+    filename: res.headers['x-report-filename'] || '',
+    path:     res.headers['x-report-path'] || '',
+    error:    res.headers['x-report-store-error'] || '',
+  }
+}
 
 export const fetchReportSummary = (payload) =>
   api.post('/api/v1/reports-v2/summary', payload)

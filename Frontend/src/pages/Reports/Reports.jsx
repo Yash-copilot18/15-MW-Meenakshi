@@ -19,14 +19,10 @@ import {
   fetchBatchDataResult,
   createMergedFirstJob,
   fetchMergedPage,
-  exportReportCSVV2,
-  exportReportExcelV2,
-  createExcelExportJob,
-  downloadExcelExportJob,
   exportProgressUrl,
-  prepareExcelStreamJob,
-  exportStreamUrl,
-  startExcelToDownloads,
+  exportReportWorkbook,
+  exportReportCSVStored,
+  storedReportUrl,
   createSavedReport,
   fetchSavedReportCapacity,
   fetchDataRange,
@@ -62,8 +58,19 @@ function fmtNum(val) {
   return String(val)
 }
 
+// The <input type="datetime-local"> value is already the wall-clock time the user
+// means, and the historian's TimeCol is plant-local wall clock too — so the string
+// is passed through with seconds appended, and NOT converted.
+//
+// It used to be `new Date(dtLocal).toISOString()`, which read the value as local
+// time and emitted UTC. On this machine (IST, UTC+5:30) asking for 13/11 00:00
+// actually queried from 12/11 18:30, so every report, CSV and workbook silently
+// covered the wrong window. The backend parses this naively and formats it with
+// strftime, so a 'Z' suffix was taken at face value.
 function toISO(dtLocal) {
-  return dtLocal ? new Date(dtLocal).toISOString() : ''
+  if (!dtLocal) return ''
+  const s = String(dtLocal)
+  return s.length === 16 ? `${s}:00` : s      // 2026-11-13T00:00 -> 2026-11-13T00:00:00
 }
 
 // ── Virtualized data table ──────────────────────────────────────────────────
@@ -738,6 +745,12 @@ export default function Reports() {
   const [exportLabel,   setExportLabel]   = useState('')
   const [exportJob,     setExportJob]     = useState(null)  // { pct, message, status }
   const [savedLocation, setSavedLocation] = useState(null)  // absolute path of last saved export
+  // The stored report the "Saved to" line offers to download again: { kind, filename }.
+  const [savedFile,     setSavedFile]     = useState(null)
+  // Excel export scope. Off: only the selected equipment type's worksheet carries
+  // rows and the other three say they were not part of the report. On: all four
+  // worksheets are filled from their own tables.
+  const [includeAllTypes, setIncludeAllTypes] = useState(false)
   const [loadJob,       setLoadJob]       = useState(null)  // { pct, message, status }
   const esRef     = useRef(null)
   const loadEsRef = useRef(null)
@@ -1240,49 +1253,6 @@ export default function Reports() {
     finally { setLoadingData(false) }
   }
 
-  // ── Export ────────────────────────────────────────────────────────────────────
-  const handleDownload = async (exportFn, ext, maxRows, label) => {
-    // Export is independent of the loaded preview — it re-queries the backend — so
-    // only a valid selection is required (no need to render a huge table first).
-    if (!eqType || selectedEqIds.size === 0) return showToast('Select equipment first')
-    if (selected.size === 0) return showToast('Select at least one tag')
-    setLoadingExport(true); setExportLabel(label)
-    const t0 = performance.now()
-    console.log(`[Export] ${label} started — ${selectedEqIds.size} equipment, ${selected.size} tags`)
-    try {
-      const blob = await exportFn(buildPayload(1, maxRows))
-      console.log(`[Export] ${label} response received in ${((performance.now() - t0) / 1000).toFixed(1)}s`)
-      // Guard against an empty / invalid response instead of downloading a broken file.
-      if (!(blob instanceof Blob) || blob.size === 0) {
-        throw new Error('Empty file received from server')
-      }
-      const filePrefix = (selectedEqIds.size === eqList.length && eqList.length > 0)
-        ? `All_${eqType}_Equipment`
-        : selectedEqIds.size > 1
-          ? `${selectedEqIds.size}_Equipment`
-          : trackerDisplayName(primaryEqId)   // IS{nn} for the merged type; unchanged otherwise
-      const filename = `${filePrefix}_Report_${todayDMY()}.${ext}`
-      // Anchor MUST be in the DOM and the blob URL must NOT be revoked synchronously —
-      // revoking too early aborts the download in most browsers.
-      const url = URL.createObjectURL(blob)
-      const a   = document.createElement('a')
-      a.href = url
-      a.download = filename
-      a.style.display = 'none'
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      setTimeout(() => URL.revokeObjectURL(url), 1500)
-      console.log(`[Export] ${label} downloaded — ${(blob.size / 1024).toFixed(1)} KB in ${((performance.now() - t0) / 1000).toFixed(1)}s total`)
-      showToast(`${label} downloaded`)
-    } catch (e) {
-      console.error(`[Export] ${label} failed:`, e)
-      showToast(`${label} failed: ${e.message}`)
-    } finally {
-      setLoadingExport(false); setExportLabel('')
-    }
-  }
-
   // Trigger a browser download from a Blob (anchor in DOM, deferred revoke).
   const saveBlob = (blob, filename) => {
     const url = URL.createObjectURL(blob)
@@ -1292,181 +1262,82 @@ export default function Reports() {
     setTimeout(() => URL.revokeObjectURL(url), 1500)
   }
 
-  // Large batch (multi-inverter) export — async job + SSE progress + auto-download.
-  const runAsyncExport = async () => {
-    setLoadingExport(true); setExportLabel('Excel')
-    setExportJob({ pct: 0, message: 'Creating export job…', status: 'running' })
-    try {
-      const payload = buildPayload(1, 10000)
-      // Diagnostic: prove how many equipment the browser actually sends. If this
-      // shows 1 while the picker shows "All selected", the tab is running a stale
-      // bundle — hard-refresh (Ctrl+Shift+R).
-      console.log(`[Export] async — sending ${payload.equipment_ids.length} equipment:`, payload.equipment_ids)
-      const { job_id } = await createExcelExportJob(payload)
-      console.log(`[Export] async job ${job_id} created`)
-
-      const es = new EventSource(exportProgressUrl(job_id))
-      esRef.current = es
-
-      es.onmessage = async (evt) => {
-        let d; try { d = JSON.parse(evt.data) } catch { return }
-        setExportJob({ pct: d.progress ?? 0, message: d.message || '', status: d.status })
-
-        if (d.status === 'done') {
-          es.close(); esRef.current = null
-          try {
-            const blob = await downloadExcelExportJob(job_id)
-            if (!(blob instanceof Blob) || blob.size === 0) throw new Error('Empty file received')
-            // Prefer the server-provided filename (ISO1_Report.xlsx, *.zip, SMB_Report…).
-            const fallback = `${selectedEqIds.size}_Equipment_Report_${todayDMY()}.xlsx`
-            saveBlob(blob, d.filename || fallback)
-            console.log(`[Export] async downloaded ${d.filename || fallback} — ${(blob.size / 1024).toFixed(1)} KB`)
-            showToast('Excel exported successfully.')
-          } catch (e) {
-            console.error('[Export] async download failed:', e)
-            showToast(`Export failed: ${e.message}`)
-          } finally {
-            setExportJob(null); setLoadingExport(false); setExportLabel('')
-          }
-        } else if (d.status === 'error') {
-          es.close(); esRef.current = null
-          showToast(`Export failed: ${d.message || 'unknown error'}`)
-          setExportJob(null); setLoadingExport(false); setExportLabel('')
-        }
-      }
-
-      es.onerror = () => {
-        es.close(); esRef.current = null
-        console.error('[Export] SSE connection error')
-        showToast('Export progress connection lost')
-        setExportJob(null); setLoadingExport(false); setExportLabel('')
-      }
-    } catch (e) {
-      console.error('[Export] failed to start async job:', e)
-      showToast(`Export failed: ${e.message}`)
-      setExportJob(null); setLoadingExport(false); setExportLabel('')
-    }
-  }
-
-  // Trigger a NATIVE browser download of a URL via a hidden iframe. The response
-  // (Content-Disposition: attachment) streams straight to disk — the file is
-  // never held in JS/browser memory and the main thread stays free.
-  const downloadViaIframe = (url) => {
-    const iframe = document.createElement('iframe')
-    iframe.style.display = 'none'
-    iframe.src = url
-    document.body.appendChild(iframe)
-    // Keep it alive long enough for the download to be handed to the browser,
-    // then remove it (the download continues independently of the element).
-    setTimeout(() => { try { document.body.removeChild(iframe) } catch { /* noop */ } }, 60000)
-  }
-
-  // Single-request STREAMING export (T1 Isolation): one prepare call, then the
-  // backend builds the workbook/ZIP sequentially and streams it to disk while the
-  // existing SSE progress bar shows the current device. Nothing is buffered in the
-  // browser, so the page never freezes even for ISO1–ISO12 with all tags.
-  const runStreamingExport = async () => {
-    setLoadingExport(true); setExportLabel('Excel')
-    setExportJob({ pct: 0, message: 'Preparing export…', status: 'running' })
-    try {
-      const payload = buildPayload(1, 10000)
-      console.log(`[Export] streaming — ${payload.equipment_ids.length} equipment:`, payload.equipment_ids)
-      const { job_id } = await prepareExcelStreamJob(payload)
-
-      // Live progress via the same SSE stream the async export uses (UI unchanged).
-      const es = new EventSource(exportProgressUrl(job_id))
-      esRef.current = es
-      es.onmessage = (evt) => {
-        let d; try { d = JSON.parse(evt.data) } catch { return }
-        setExportJob({ pct: d.progress ?? 0, message: d.message || '', status: d.status })
-        if (d.status === 'done') {
-          es.close(); esRef.current = null
-          setExportJob(null); setLoadingExport(false); setExportLabel('')
-          showToast('Export downloaded')
-        } else if (d.status === 'error') {
-          es.close(); esRef.current = null
-          setExportJob(null); setLoadingExport(false); setExportLabel('')
-          showToast(`Export failed: ${d.message || 'unknown error'}`)
-        }
-      }
-      es.onerror = () => {
-        // Normal end-of-stream also lands here; the download itself is driven by
-        // the iframe, so just close and let the browser finish writing to disk.
-        es.close(); esRef.current = null
-        setExportJob(null); setLoadingExport(false); setExportLabel('')
-      }
-
-      // Kick off the native, memory-free streaming download.
-      downloadViaIframe(exportStreamUrl(job_id))
-    } catch (e) {
-      console.error('[Export] streaming failed to start:', e)
-      showToast(`Export failed: ${e.message}`)
-      setExportJob(null); setLoadingExport(false); setExportLabel('')
-    }
-  }
-
-  // Direct-to-Downloads export (T1/T2 Isolation): the backend builds each device
-  // report in parallel and saves each .xlsx straight into the Downloads folder as it
-  // finishes — no ZIP, no browser download. We only start the job and show live
-  // progress ("Saved ISO13_Report.xlsx …") over the existing SSE stream.
-  const runToDownloadsExport = async () => {
-    setLoadingExport(true); setExportLabel('Excel'); setSavedLocation(null)
-    setExportJob({ pct: 0, message: 'Preparing export…', status: 'running' })
-    try {
-      const payload = buildPayload(1, 10000)
-      console.log(`[Export] to-Downloads — ${payload.equipment_ids.length} equipment:`, payload.equipment_ids)
-      const { job_id } = await startExcelToDownloads(payload)
-
-      const es = new EventSource(exportProgressUrl(job_id))
-      esRef.current = es
-      es.onmessage = (evt) => {
-        let d; try { d = JSON.parse(evt.data) } catch { return }
-        setExportJob({ pct: d.progress ?? 0, message: d.message || '', status: d.status })
-        if (d.status === 'done') {
-          es.close(); esRef.current = null
-          setExportJob(null); setLoadingExport(false); setExportLabel('')
-          // The backend message ends with the absolute save path — surface it and
-          // keep it visible so the user knows exactly where the files landed.
-          const savedPath = (d.json_result && (d.json_result.path || d.json_result.directory))
-            || (d.message || '').replace(/^Saved .*? to /, '') || null
-          setSavedLocation(savedPath)
-          showToast(d.message || 'Reports saved to Downloads')
-        } else if (d.status === 'error') {
-          es.close(); esRef.current = null
-          setExportJob(null); setLoadingExport(false); setExportLabel('')
-          showToast(`Export failed: ${d.message || 'unknown error'}`)
-        }
-      }
-      es.onerror = () => {
-        es.close(); esRef.current = null
-        setExportJob(null); setLoadingExport(false); setExportLabel('')
-      }
-    } catch (e) {
-      console.error('[Export] to-Downloads failed to start:', e)
-      showToast(`Export failed: ${e.message}`)
-      setExportJob(null); setLoadingExport(false); setExportLabel('')
-    }
-  }
-
   // Clean up any open SSE connections on unmount.
   useEffect(() => () => {
     if (esRef.current) esRef.current.close()
     if (loadEsRef.current) loadEsRef.current.close()
   }, [])
 
-  const handleExportCSV   = () => handleDownload(exportReportCSVV2,   'csv',  10000, 'CSV')
-  const handleExportExcel = () => {
-    // EVERY equipment type is saved on disk under the single Reports root, in its own
-    // per-type subfolder (Downloads\Reports\<Equipment Type>\…), via the to-Downloads
-    // flow (background job + SSE progress + saved-location toast):
-    //  · Tracker (T1/T2 Isolation) → Reports\Tracker\IS01.xlsx … (one file per device)
-    //  · String Combiner           → Reports\String Combiner\INV{n}.xlsx (one per inverter)
-    //  · every other type          → Reports\<type>\<name>_Report_<date>.xlsx (one workbook,
-    //                                one worksheet per equipment) — same bytes the browser
-    //                                export produced; only the destination changed.
-    if (selectedEqIds.size > 0) return runToDownloadsExport()
-    return showToast('Select equipment first')
+  // ── CSV ───────────────────────────────────────────────────────────────────────
+  // The backend keeps a copy under reports/csv/ and names it in the response
+  // headers; the browser still gets the same bytes as a download.
+  const handleExportCSV = async () => {
+    if (!eqType || selectedEqIds.size === 0) return showToast('Select equipment first')
+    if (selected.size === 0) return showToast('Select at least one tag')
+    setLoadingExport(true); setExportLabel('CSV'); setSavedLocation(null); setSavedFile(null)
+    try {
+      const { blob, filename, path, error } = await exportReportCSVStored(buildPayload(1, 10000))
+      if (!(blob instanceof Blob) || blob.size === 0) throw new Error('Empty file received from server')
+      const localName = filename || `${trackerDisplayName(primaryEqId)}_Report_${todayDMY()}.csv`
+      saveBlob(blob, localName)
+      if (path) { setSavedLocation(path); setSavedFile({ kind: 'csv', filename }) }
+      // A copy that could not be stored is said out loud — the download still worked,
+      // but the promise of a durable file did not.
+      showToast(error ? `CSV downloaded — not stored: ${error}` : 'CSV downloaded', error ? 'error' : 'success')
+    } catch (e) {
+      console.error('[Export] CSV failed:', e)
+      showToast(`CSV failed: ${e.message}`, 'error')
+    } finally {
+      setLoadingExport(false); setExportLabel('')
+    }
   }
+
+  // ── Excel: ONE workbook, four worksheets ──────────────────────────────────────
+  // The backend builds it, stores it under reports/excel/ and returns JSON about
+  // the stored file. Only then is it downloaded, from that stored copy — so what
+  // the user opens and what stays on disk are the same bytes.
+  const handleExportExcel = async () => {
+    if (!eqType || selectedEqIds.size === 0) return showToast('Select equipment first')
+    if (selected.size === 0) return showToast('Select at least one tag')
+    setLoadingExport(true); setExportLabel('Excel'); setSavedLocation(null); setSavedFile(null)
+    const t0 = performance.now()
+    try {
+      const payload = { ...buildPayload(1, 10000), include_all_types: includeAllTypes }
+      const info = await exportReportWorkbook(payload)
+      if (!info?.filename) throw new Error('The server returned no stored filename')
+
+      // Fetch the stored workbook and hand it to the browser.
+      const res = await fetch(storedReportUrl('excel', info.filename))
+      if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`)
+      const blob = await res.blob()
+      if (blob.size === 0) throw new Error('Stored workbook is empty')
+      saveBlob(blob, info.filename)
+
+      setSavedLocation(info.path)
+      setSavedFile({ kind: 'excel', filename: info.filename })
+
+      const filled = (info.sheets || []).filter(sh => sh.records > 0)
+      const counts = filled.map(sh => `${sh.name} ${sh.records.toLocaleString()}`).join(' · ')
+      const dup = info.quality?.duplicate_records || 0
+      console.log(`[Export] workbook ${info.filename} — ${(blob.size / 1024).toFixed(1)} KB in `
+                + `${((performance.now() - t0) / 1000).toFixed(1)}s`, info.sheets)
+      if (info.errors?.length) console.warn('[Export] per-equipment errors:', info.errors)
+      showToast(
+        counts
+          ? `Excel exported — ${counts}${dup ? ` · ${dup} duplicate record${dup > 1 ? 's' : ''} excluded` : ''}`
+          : 'Excel exported — no records in range (all four sheets kept)')
+      if (info.truncated?.length) {
+        showToast(`Row cap reached on: ${info.truncated.join(', ')}. Narrow the range or widen the interval.`,
+                  'error')
+      }
+    } catch (e) {
+      console.error('[Export] Excel failed:', e)
+      showToast(`Excel failed: ${e.message}`, 'error')
+    } finally {
+      setLoadingExport(false); setExportLabel('')
+    }
+  }
+
 
   // ── Column metadata from tag registry ────────────────────────────────────────
   const tagLookup = useMemo(() => {
@@ -1738,6 +1609,18 @@ export default function Reports() {
 
           <ExportBtn onClick={handleExportExcel} icon="📗" label="Excel" />
 
+          {/* Excel export scope. The workbook always has the same four worksheets —
+              Inverter, SMB, MFM, IDT. This decides how many of them carry rows. */}
+          <label className="flex items-center gap-1.5 text-[11px] text-ge-text2 cursor-pointer select-none"
+            title={includeAllTypes
+              ? 'All four worksheets are filled from their own tables'
+              : `Only the ${eqType || 'selected'} worksheet carries rows; the other three say they were not part of the report`}>
+            <input type="checkbox" className="accent-ge-accent"
+              checked={includeAllTypes}
+              onChange={e => setIncludeAllTypes(e.target.checked)} />
+            All four equipment types
+          </label>
+
           {result && (
             <div className="ml-auto flex items-center gap-3">
               <span className="text-[11px] font-mono text-ge-text3">
@@ -1768,11 +1651,17 @@ export default function Reports() {
           <div className="mt-3 pt-3 border-t border-ge-border flex items-start gap-2">
             <span className="text-ge-accent text-[13px] leading-none mt-0.5">✓</span>
             <div className="flex-1 min-w-0">
-              <div className="text-[11px] text-ge-text2">Saved to:</div>
+              <div className="text-[11px] text-ge-text2">Saved on the server:</div>
               <div className="text-[12px] font-mono text-ge-text1 break-all">{savedLocation}</div>
+              {savedFile && (
+                <a className="text-[11px] text-ge-accent hover:underline"
+                   href={storedReportUrl(savedFile.kind, savedFile.filename)}>
+                  Download this file again
+                </a>
+              )}
             </div>
             <button
-              onClick={() => setSavedLocation(null)}
+              onClick={() => { setSavedLocation(null); setSavedFile(null) }}
               className="text-[11px] text-ge-text3 hover:text-ge-danger leading-none"
               title="Dismiss"
             >×</button>

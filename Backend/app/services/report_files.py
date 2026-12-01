@@ -19,8 +19,10 @@ from openpyxl.utils import get_column_letter
 logger = logging.getLogger(__name__)
 
 
-# Shown as the first line of every CSV's metadata block.
-PROJECT_NAME = "Kalyon Solar Power Plant"
+# Shown as the first line of every CSV's metadata block. Read from the site
+# identity, not written out: this line used to name a different plant.
+from app import site as _site
+PROJECT_NAME = f"{_site.SITE_NAME} Solar Power Plant"
 
 
 def column_header(col: str) -> str:

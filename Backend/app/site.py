@@ -160,8 +160,26 @@ _META = {"TimeCol", "MSecCol", "LocalCol", "UserCol", "ReasonCol", "UniID", "Tra
 
 
 def unit_for(tag: str) -> str:
-    """The unit a tag is measured in, read off its name."""
+    """The unit a tag is measured in.
+
+    `app/services/units.py` answers first. It carries the units that were checked
+    against the archive itself, and it corrects this module's rules in one
+    important place: the `(ENERGY|GENERATION|EXPORT|IMPORT)$ -> kWh` pattern below
+    also catches TOTAL_GENERATION and TOTAL_EXPORT_ENERGY, which are MWh - their
+    daily rise is exactly 1/1000 of the matching TODAY_ counter. The patterns
+    remain as a fallback for tags units.py does not know, such as the weather
+    station's irradiance and wind channels.
+    """
+    from app.services.units import unit_of           # local: avoids an import cycle
+    resolved = unit_of(tag)
+    if resolved:
+        return resolved
     up = tag.upper()
+    # A tag units.py deliberately leaves blank (POWER_FACTOR, ISOLATOR, SPD_STATUS,
+    # SPARE) must stay blank rather than fall through to a pattern.
+    from app.services.units import OVERRIDES
+    if up in OVERRIDES:
+        return OVERRIDES[up]
     for pat, unit in _UNITS:
         if pat.search(up):
             return unit

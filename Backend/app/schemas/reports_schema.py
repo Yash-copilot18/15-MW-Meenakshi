@@ -72,6 +72,11 @@ class ReportDataRequest(BaseModel):
     # device in one pass (rendered via a virtualized table). Bounded to guard
     # against pathological requests.
     page_size:      int = Field(default=100, ge=1, le=200000)
+    # Four-sheet Excel export: when True the workbook's other three worksheets are
+    # filled as well, from the identifiers and measurement columns the live schema
+    # holds for those types. Default False — only the selected type's worksheet
+    # carries rows and the other three say they were not part of the report.
+    include_all_types: bool = Field(default=False)
     # Excel export column policy. Default (False) keeps the long-standing behaviour:
     # every worksheet carries its equipment's COMPLETE tag set, discovered from that
     # equipment's own schema, so a shared selection never truncates a sheet.

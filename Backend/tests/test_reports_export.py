@@ -1,0 +1,229 @@
+"""
+Checks for the Report Automation export path: the unit map, the report store and
+the four-sheet workbook.
+
+Run from the Backend folder:
+
+    venv\\Scripts\\python tests\\test_reports_export.py
+
+The unit and store checks are offline. The workbook and data-quality checks need
+ACE15MW and are skipped with a message when it cannot be reached, so the file is
+still useful without a database.
+"""
+
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+from app.services import report_store, units            # noqa: E402
+
+PASS = FAIL = SKIP = 0
+
+
+def check(label, got, want):
+    global PASS, FAIL
+    if got == want:
+        PASS += 1
+    else:
+        FAIL += 1
+        print(f"  FAIL  {label}\n        got  {got!r}\n        want {want!r}")
+
+
+def skip(label, why):
+    global SKIP
+    SKIP += 1
+    print(f"  SKIP  {label} — {why}")
+
+
+# ── Units ────────────────────────────────────────────────────────────────────
+# Every expectation here was checked against the live archive; see the docstring
+# of app/services/units.py for the measurement behind each one.
+def test_units():
+    print("Units")
+    for tag, want in [
+        # The scale lives in the prefix, which no suffix rule can see.
+        ("TODAY_GENERATION",        "kWh"),
+        ("YESTERDAY_GENERATION",    "kWh"),
+        ("TOTAL_GENERATION",        "MWh"),
+        ("TODAY_EXPORT_ENERGY",     "kWh"),
+        ("TOTAL_EXPORT_ENERGY",     "MWh"),
+        ("TOTAL_IMPORT_ENERGY",     "MWh"),
+        ("DC_GENERATION",           "kWh"),
+        # Power, and the orderings that matter: apparent and reactive must be
+        # tested before the bare _POWER rule.
+        ("AC_POWER",                "kW"),
+        ("DC_POWER",                "kW"),
+        ("PEAK_DC_POWER",           "kW"),
+        ("TOTAL_ACTIVE_POWER",      "kW"),
+        ("B_APPARANT_POWER",        "kVA"),
+        ("R_REACTIVE_POWER",        "kVAr"),
+        ("REACTIVE_POWER",          "kVAr"),
+        # A numbered tag: "_CURRENT" alone cannot reach STRING_CURRENT18.
+        ("STRING_CURRENT1",         "A"),
+        ("STRING_CURRENT18",        "A"),
+        ("STRING_TOTAL_CURRENT",    "A"),
+        ("AVERAGE_LINE_VOLTAGE",    "V"),
+        ("FREQUENCY",               "Hz"),
+        ("HUMIDITY",                "%"),
+        ("GROUNDING_RESISTANCE",    "Ω"),
+        ("AMBIENT_TEMPRETURE",      "°C"),   # the historian's spelling
+        ("IGBT_4__TEMPERATURE",     "°C"),   # double underscore is in the schema
+        ("IDT_OTI",                 "°C"),
+        ("IDT_LV_WTI1",             "°C"),
+        # Deliberately unitless — never given an invented unit.
+        ("POWER_FACTOR",            ""),
+        ("ISOLATOR",                ""),
+        ("SPD_STATUS",              ""),
+        ("SPARE",                   ""),
+    ]:
+        check(f"unit_of({tag})", units.unit_of(tag), want)
+
+    # Headers: acronyms keep their case, numbers are split off, units appended.
+    for tag, want in [
+        ("AC_POWER",             "AC Power (kW)"),
+        ("STRING_CURRENT18",     "String Current 18 (A)"),
+        ("IGBT_1_TEMPERATURE",   "IGBT 1 Temperature (°C)"),
+        ("IDT_OTI",              "IDT OTI (°C)"),
+        ("POWER_FACTOR",         "Power Factor"),
+        ("timestamp",            "Timestamp (DD/MM/YYYY HH:MM:SS)"),
+    ]:
+        check(f"header_of({tag})", units.header_of(tag), want)
+
+
+# ── Report store ─────────────────────────────────────────────────────────────
+def test_store():
+    print("Report store")
+    with tempfile.TemporaryDirectory() as tmp:
+        previous = os.environ.get("REPORT_STORAGE_DIR")
+        os.environ["REPORT_STORAGE_DIR"] = tmp
+        try:
+            check("root honours REPORT_STORAGE_DIR", report_store.root(), os.path.abspath(tmp))
+
+            name = report_store.build_name("Meenakshi_Report", "xlsx")
+            check("name ends .xlsx", name.endswith(".xlsx"), True)
+            check("name carries a second-resolution stamp", len(name.split("_")), 4)
+
+            # Two saves under one name must produce two files, both intact.
+            p1 = report_store.save(report_store.EXCEL_DIR, name, b"first")
+            p2 = report_store.save(report_store.EXCEL_DIR, name, b"second")
+            check("second save takes a new path", p1 != p2, True)
+            check("first file untouched", open(p1, "rb").read(), b"first")
+            check("second file written", open(p2, "rb").read(), b"second")
+
+            # Binary round-trip: a 0x0A byte must survive, or every .xlsx is corrupt.
+            raw = bytes(range(256))
+            p3 = report_store.save(report_store.EXCEL_DIR, report_store.build_name("Bin", "xlsx"), raw)
+            check("bytes survive unchanged (no newline translation)", open(p3, "rb").read(), raw)
+
+            check("resolve finds a stored file",
+                  report_store.resolve(report_store.EXCEL_DIR, os.path.basename(p1)), p1)
+
+            for bad in ("../../.env", "a/b.xlsx", "..\\x.xlsx", "/etc/passwd", "", "missing.xlsx"):
+                try:
+                    report_store.resolve(report_store.EXCEL_DIR, bad)
+                    check(f"resolve refuses {bad!r}", "accepted", "refused")
+                except FileNotFoundError:
+                    check(f"resolve refuses {bad!r}", "refused", "refused")
+
+            check("listing sees all three", len(report_store.listing(report_store.EXCEL_DIR)), 3)
+        finally:
+            if previous is None:
+                os.environ.pop("REPORT_STORAGE_DIR", None)
+            else:
+                os.environ["REPORT_STORAGE_DIR"] = previous
+
+
+# ── Against the live archive ─────────────────────────────────────────────────
+def _session():
+    from app.database.session import SessionLocal
+    db = SessionLocal()
+    db.execute(__import__("sqlalchemy").text("SELECT 1")).scalar()
+    return db
+
+
+def test_live():
+    print("Live archive")
+    try:
+        db = _session()
+    except Exception as exc:                                    # noqa: BLE001
+        skip("live checks", f"ACE15MW unreachable ({type(exc).__name__})")
+        return
+
+    try:
+        from app.repositories.reports_repository import init_registry
+        from app.schemas.reports_schema import ReportDataRequest
+        from app.services import data_quality, schema_cache, workbook_four_sheet as w4
+
+        schema_cache.load_all(db)
+        check("four equipment types", init_registry(db), 4)
+
+        # Every tag this plant reports on resolves to a unit or is one of the four
+        # deliberately unitless ones. A new column added to the historian that
+        # this map does not know will fail here.
+        from app import site
+        unresolved = []
+        for info in site.build_registry(schema_cache.all_tables(db)).values():
+            for tag in info["tags"]:
+                if not units.unit_of(tag) and tag.upper() not in units.OVERRIDES:
+                    unresolved.append(tag)
+        check("every tag has a unit or is deliberately unitless", sorted(set(unresolved)), [])
+
+        # The 2026-11-14 06:53 retransmission: one duplicate, one conflict, and the
+        # populated reading retained rather than the blank reconnect snapshot.
+        stats = data_quality.for_equipment(
+            db, "1_5MW_ACDB_MFM", ["AVERAGE_LINE_VOLTAGE"],
+            "2026-11-14 06:50:00", "2026-11-14 06:56:00")
+        check("duplicate counted", stats["duplicate_records"], 1)
+        check("not an exact-timestamp duplicate", stats["exact_duplicate_records"], 0)
+        check("conflict flagged, not discarded", stats["conflicting_groups"], 1)
+        if stats["conflicts"]:
+            tag = stats["conflicts"][0]["tags"][0]
+            check("competing values both reported",
+                  sorted(round(float(v["value"]), 6) for v in tag["values"]),
+                  [0.0, 243.080505])
+            check("the populated reading is retained", round(float(tag["retained"]), 6), 243.080505)
+        else:
+            check("conflict sample present", "missing", "present")
+
+        # The workbook: always four sheets, in order, and only the selected type
+        # carries rows by default.
+        req = ReportDataRequest(
+            equipment_type="IDT", equipment_id="ICR1_IDT", equipment_ids=["ICR1_IDT"],
+            tags=["IDT_OTI"], from_datetime="2026-11-14T06:00:00",
+            to_datetime="2026-11-14T07:00:00", interval="raw", agg_function="avg")
+        data, filename, report = w4.build(req, include_all_types=False)
+        names = [s["name"] for s in report["sheets"]]
+        check("sheet order", names, ["Inverter", "SMB", "MFM", "IDT"])
+        check("filename shape", filename.startswith("Meenakshi_Report_") and filename.endswith(".xlsx"), True)
+        by = {s["name"]: s for s in report["sheets"]}
+        check("selected type carries rows", by["IDT"]["records"] > 0, True)
+        check("other three are empty", [by[n]["records"] for n in ("Inverter", "SMB", "MFM")], [0, 0, 0])
+        check("other three marked not selected", [by[n]["selected"] for n in ("Inverter", "SMB", "MFM")],
+              [False, False, False])
+
+        # Read it back: four worksheets, a frozen header, a filter, NULL as an em dash.
+        try:
+            from openpyxl import load_workbook
+            import io as _io
+            wb = load_workbook(_io.BytesIO(data), read_only=True)
+            check("workbook opens with four sheets", wb.sheetnames, ["Inverter", "SMB", "MFM", "IDT"])
+        except ImportError:
+            skip("workbook read-back", "openpyxl not installed")
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    test_units()
+    test_store()
+    test_live()
+    print(f"\n{PASS} passed, {FAIL} failed, {SKIP} skipped")
+    sys.exit(1 if FAIL else 0)

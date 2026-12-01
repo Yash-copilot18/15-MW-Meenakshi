@@ -6,3 +6,7 @@ venv/
 __pycache__/
 *.pyc
 .vscode/
+
+# Generated reports (Excel / CSV) and saved report configurations.
+# These are output, kept on disk so they survive a restart - not source.
+reports/

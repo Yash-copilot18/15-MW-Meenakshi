@@ -39,7 +39,12 @@ from app.services import intervals
 logger = logging.getLogger(__name__)
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-COMPANY_TITLE = "Kalyon Solar Monitoring"
+
+# The title written at A1 of every worksheet. Taken from the site identity rather
+# than written out, so one installation cannot ship another plant's name on its
+# reports - which is exactly what happened before this line.
+from app import site as _site
+COMPANY_TITLE = f"{_site.SITE_NAME} - Solar Monitoring"
 
 _MAX_ROWS      = 10_000     # per-sheet row cap (bounds memory / matches preview export)
 _FETCH_WORKERS = 5          # concurrent equipment fetches
@@ -241,12 +246,18 @@ def _write_report_title(ws, fmt, last_col: int) -> None:
 def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
                        columns: List[str], rows: List[dict],
                        label_fn: Callable[[str], str],
-                       wide_print_layout: bool = False) -> None:
+                       wide_print_layout: bool = False,
+                       nodata_message: str = "No Data Available") -> None:
     """
     Render one worksheet. Empty rows → 'No Data Available' (never skipped).
 
     `wide_print_layout` opts into print settings tuned for very wide tables; it
     defaults off so every existing caller renders exactly as before.
+
+    `nodata_message` replaces that text for a caller that can say something more
+    useful - the four-sheet workbook distinguishes "this type held no records in
+    the range" from "this type was not part of the report". It defaults to the
+    long-standing wording, so existing callers are unchanged.
     """
     ws = wb.add_worksheet(sheet_name)
     n = max(len(columns), 1)
@@ -279,20 +290,27 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
     ws.set_row(1, 18)
 
     # Rows 3–8 — metadata as label | value pairs, left-aligned, no merged cells.
-    for i, (k, v) in enumerate(_meta_fields(header)):
+    meta = _meta_fields(header)
+    for i, (k, v) in enumerate(meta):
         r = 3 + i
         ws.write(r, 0, k, fmt["meta_lbl"])
         ws.write(r, 1, str(v), fmt["meta"])
         ws.set_row(r, 14)
 
-    HDR = 10
+    # The header row sits below the metadata block with one blank row between.
+    # It used to be fixed at row 10, which is right for the default six fields
+    # (3 + 6 + 1) but silently collided with the block for any caller that passed
+    # more: in constant_memory mode the later header write wins and the extra
+    # metadata is simply lost. Deriving it keeps the default layout identical and
+    # makes a longer block work.
+    HDR = max(10, 3 + len(meta) + 1)
     for ci, col in enumerate(columns):
         ws.write(HDR, ci, label_fn(col), fmt["hdr"])
     ws.set_row(HDR, 30)
     ws.freeze_panes(HDR + 1, 0)
 
     if not rows:
-        ws.write(HDR + 1, 0, "No Data Available", fmt["nodata"])
+        ws.write(HDR + 1, 0, nodata_message, fmt["nodata"])
         if wide_print_layout:
             _apply_wide_print_layout(ws, HDR, HDR + 1, last_col, sheet_name)
         return
@@ -358,13 +376,16 @@ def write_report_sheet_streaming(wb, fmt, sheet_name: str, header: dict,
     # — it appears only in the metadata block below).
     _write_report_title(ws, fmt, last_col)
     ws.set_row(1, 18)
-    for i, (k, v) in enumerate(_meta_fields(header)):
+    meta = _meta_fields(header)
+    for i, (k, v) in enumerate(meta):
         r = 3 + i
         ws.write(r, 0, k, fmt["meta_lbl"])
         ws.write(r, 1, str(v), fmt["meta"])
         ws.set_row(r, 14)
 
-    HDR = 10
+    # See write_report_sheet: derived so a longer metadata block cannot collide
+    # with the header row.
+    HDR = max(10, 3 + len(meta) + 1)
     for ci, col in enumerate(columns):
         ws.write(HDR, ci, label_fn(col), fmt["hdr"])
     ws.set_row(HDR, 30)
@@ -846,40 +867,6 @@ def build_multi_equipment_workbook(req, equipment_ids, progress: Optional[Callab
     if progress:
         progress(100, f"Workbook ready — {total} sheet(s).")
     return data, filename
-
-
-def export_generic_to_downloads(req, equipment_ids, progress: Optional[Callable] = None) -> dict:
-    """
-    Build the standard one-worksheet-per-equipment workbook and SAVE it under the single
-    "Reports" root, in this equipment type's own subfolder:
-
-        Reports\\<Equipment Type>\\<filename>.xlsx
-
-    Used for EVERY equipment type that is not Tracker / String Combiner (those have their
-    own per-device folder writers). The workbook bytes, worksheets, headers, filters,
-    formatting, data and FILENAME are byte-for-byte identical to the browser export
-    (`build_multi_equipment_workbook`) — ONLY the destination changes: instead of
-    streaming to the browser, the file is written into Reports\\<type>\\ (created on
-    demand). Returns a summary dict shaped like the other to-Downloads exports so the
-    router/SSE/toast handle it uniformly.
-    """
-    from app.services.downloads import resolve_reports_dir, verify_files_written
-
-    ids = list(equipment_ids or [req.equipment_id])
-    data, filename = build_multi_equipment_workbook(req, ids, progress)
-
-    target_dir = resolve_reports_dir(req.equipment_type)   # Reports\<type>\ (auto-created)
-    path = os.path.join(target_dir, filename)
-    with open(path, "wb") as fh:
-        fh.write(data)
-    verify_files_written([path])
-
-    logger.info("Generic export SAVED -> %s (%d bytes)", path, len(data))
-    if progress:
-        progress(100, f"Saved report to {target_dir}")
-    return {"directory": target_dir, "path": target_dir,
-            "folder_name": os.path.basename(target_dir), "saved": [filename],
-            "count": 1, "sheets": len(ids)}
 
 
 def _d(dt) -> str:

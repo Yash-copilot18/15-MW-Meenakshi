@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from typing import Optional, List
 import io
+import os
 import re
 import json
 import time
@@ -17,7 +18,8 @@ from datetime import datetime
 
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 
-from app.services import dedup, schema_cache
+from app.services import dedup, schema_cache, units
+from app.services import report_store, workbook_four_sheet
 from app.database.session import get_db
 from app.schemas.reports_schema import ReportDataRequest, MultiReportRequest
 from app.services.reports_service import ReportsService
@@ -100,11 +102,17 @@ def fmt_num(val) -> str:
 
 
 def col_header(col: str) -> str:
-    """Build column header: 'Grid Active Power Measured (kW)'."""
-    if col == "timestamp":
+    """Build column header: 'Total Active Power (kW)'.
+
+    Delegates to app/services/units.py, which carries this plant's own tag
+    vocabulary. UNIT_MAP above is the previous plant's and resolved only 14 of
+    this archive's 79 tags; units.py resolves all 79 and is consulted first, with
+    UNIT_MAP kept as a fallback for any tag it does not know.
+    """
+    if col in ("timestamp", "TimeCol"):
         return "Timestamp (DD/MM/YYYY HH:MM:SS)"
-    label = col.replace("_", " ").title()
-    unit  = UNIT_MAP.get(col, "")
+    unit = units.unit_of(col) or UNIT_MAP.get(col, "")
+    label = units.label_of(col)
     return f"{label} ({unit})" if unit else label
 
 
@@ -120,6 +128,11 @@ def display_equipment_id(equipment_type: str, equipment_id) -> str:
         if m:
             return f"IS{int(m.group(1)):02d}"
     return equipment_id
+
+
+def _safe_part(value) -> str:
+    """A filename-safe fragment of an equipment name."""
+    return re.sub(r"[^A-Za-z0-9]+", "_", str(value or "")).strip("_") or "Report"
 
 
 def today_dmy() -> str:
@@ -466,13 +479,35 @@ def export_csv(req: ReportDataRequest, db: Session = Depends(get_db)):
     filename = f"{display_equipment_id(req.equipment_type, req.equipment_id)}_Report_{today_dmy()}.csv"
     _log_export("CSV", meta, query_ms, gen_ms, (time.perf_counter() - t0) * 1000)
 
+    # Keep a copy on the backend filesystem under reports/csv/, so the export can
+    # be fetched again after a restart. A storage failure is reported in a header
+    # rather than failing the download the user is waiting for.
+    saved_path, saved_name, store_error = "", "", ""
+    try:
+        stored = report_store.build_name(
+            f"Meenakshi_{_safe_part(display_equipment_id(req.equipment_type, req.equipment_id))}_Report",
+            "csv")
+        saved_path = report_store.save(report_store.CSV_DIR, stored, csv_bytes)
+        saved_name = os.path.basename(saved_path)
+    except report_store.ReportStorageError as exc:
+        store_error = str(exc)
+        logger.error("CSV export could not be stored: %s", exc)
+
+    headers = {
+        "Content-Disposition": f"attachment; filename={filename}",
+        "Access-Control-Expose-Headers":
+            "Content-Disposition, X-Report-Filename, X-Report-Path, X-Report-Store-Error",
+    }
+    if saved_name:
+        headers["X-Report-Filename"] = saved_name
+        headers["X-Report-Path"] = saved_path
+    if store_error:
+        headers["X-Report-Store-Error"] = store_error
+
     return StreamingResponse(
         iter([csv_bytes]),
         media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f"attachment; filename={filename}",
-            "Access-Control-Expose-Headers": "Content-Disposition",
-        }
+        headers=headers,
     )
 
 
@@ -595,6 +630,90 @@ def export_download(job_id: str):
             "Access-Control-Expose-Headers": "Content-Disposition",
         }
     )
+
+
+# ── Four-sheet workbook (built, stored, then downloaded) ──────────────────────
+@router.post("/export/workbook", summary="One workbook, four sheets: Inverter, SMB, MFM, IDT")
+def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
+    """Build the four-sheet workbook, store it under reports/excel/, and describe it.
+
+    This returns JSON, not the file. The workbook is written to the backend
+    filesystem first and the response carries its name and a download URL, so the
+    same bytes can be fetched again later - including after a restart - instead of
+    existing only in the browser's memory.
+    """
+    t0 = time.perf_counter()
+    data, filename, report = workbook_four_sheet.build(req, bool(req.include_all_types))
+
+    try:
+        path = report_store.save(report_store.EXCEL_DIR, filename, data)
+    except report_store.ReportStorageError as exc:
+        # The workbook built but could not be kept. That is a real failure for a
+        # feature whose point is durable storage, so it is reported as one.
+        logger.error("Workbook could not be stored: %s", exc)
+        raise HTTPException(507, detail=str(exc)) from exc
+
+    stored_name = os.path.basename(path)
+    logger.info("Workbook export | %s | %d bytes | stored %s | %.0f ms",
+                "all four types" if req.include_all_types else req.equipment_type,
+                len(data), stored_name, (time.perf_counter() - t0) * 1000)
+    return {
+        "filename":     stored_name,
+        "path":         path,
+        "bytes":        len(data),
+        "download_url": f"/api/v1/reports-v2/export/file/excel/{stored_name}",
+        "sheets":       report["sheets"],
+        "quality":      report["quality"],
+        "errors":       report["errors"],
+        "truncated":    report["truncated"],
+        "row_budget_per_sheet": report["row_budget_per_sheet"],
+        "include_all_types":    report["include_all_types"],
+        "generated_at":         report["generated_at"],
+    }
+
+
+@router.get("/export/file/{kind}/{filename}", summary="Download a stored report")
+def export_stored_file(kind: str, filename: str):
+    """Stream a previously generated report straight off disk."""
+    if kind not in (report_store.EXCEL_DIR, report_store.CSV_DIR):
+        raise HTTPException(404, detail="Unknown report kind")
+    try:
+        path = report_store.resolve(kind, filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, detail=str(exc)) from exc
+    except report_store.ReportStorageError as exc:
+        raise HTTPException(507, detail=str(exc)) from exc
+
+    media = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+             if kind == report_store.EXCEL_DIR else "text/csv; charset=utf-8")
+    name = os.path.basename(path)
+
+    def _stream():
+        with open(path, "rb") as fh:
+            while True:
+                chunk = fh.read(64 * 1024)
+                if not chunk:
+                    return
+                yield chunk
+
+    return StreamingResponse(
+        _stream(), media_type=media,
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Access-Control-Expose-Headers": "Content-Disposition",
+        },
+    )
+
+
+@router.get("/export/files", summary="Reports already generated and kept on disk")
+def export_files(kind: str = Query(default=report_store.EXCEL_DIR),
+                 limit: int = Query(default=50, ge=1, le=500)):
+    if kind not in (report_store.EXCEL_DIR, report_store.CSV_DIR):
+        raise HTTPException(404, detail="Unknown report kind")
+    files = report_store.listing(kind, limit)
+    for f in files:
+        f["download_url"] = f"/api/v1/reports-v2/export/file/{kind}/{f['filename']}"
+    return {"kind": kind, "directory": report_store.subdir(kind), "files": files}
 
 
 # ── Summary ───────────────────────────────────────────────────────────────────

@@ -1,0 +1,280 @@
+# app/services/workbook_four_sheet.py
+"""
+The Report Automation Excel export: ONE workbook, EXACTLY FOUR worksheets.
+
+    Inverter | SMB | MFM | IDT
+
+in that fixed order, always all four, whatever was selected. A worksheet the
+report does not cover is kept and says so rather than being dropped, so the
+workbook's shape never depends on the selection.
+
+What fills them
+---------------
+The equipment type selected on the page fills its own worksheet from the chosen
+identifiers, tags, date range, interval and aggregation.
+
+With `include_all_types`, the other three are filled as well. Their identifiers
+are the tables the live schema actually holds for that type and their tags are
+those tables' own measurement columns, both read from the equipment registry at
+request time - nothing is invented, and a type the schema does not have simply
+stays empty.
+
+The four types map onto disjoint sets of tables, so no record can appear on two
+worksheets.
+
+Deduplication
+-------------
+None happens here. Rows arrive through `ReportsRepository.get_report_data`, which
+applies the approved (equipment, tag, second) rule inside the SQL, so the
+worksheet, the CSV and the report table are the same records by construction.
+`app/services/data_quality.py` measures what that removed; the counts travel in
+the API response and in each worksheet's metadata block.
+"""
+
+import logging
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from typing import Callable, Dict, List, Optional, Sequence
+
+import xlsxwriter
+
+from app import site
+from app.database.session import SessionLocal
+from app.repositories.reports_repository import EQUIPMENT_REGISTRY, ReportsRepository
+from app.services import data_quality, intervals, report_excel, units
+
+logger = logging.getLogger(__name__)
+
+# The four worksheets, in the order they appear in the workbook.
+SHEETS: tuple = ("Inverter", "SMB", "MFM", "IDT")
+
+# Rows per worksheet. A worksheet is a merge of every selected device of its type,
+# so the cap is on the sheet, not the device. Excel's own limit is 1,048,576; this
+# is set well below it to bound memory and request time, and a sheet that hits it
+# says so in its footer and in the API response instead of silently losing rows.
+SHEET_ROW_BUDGET = 60_000
+_FETCH_WORKERS   = 5
+
+NOT_SELECTED = ("No data available — {type} was not part of this report. "
+                "Tick “All four equipment types” to include it.")
+NO_RECORDS   = ("No data available — {type} returned no records for "
+                "{frm} to {to}.")
+
+
+def _fmt_dt(dt) -> str:
+    try:
+        return dt.strftime("%d/%m/%Y %H:%M:%S")
+    except AttributeError:
+        return str(dt)
+
+
+def _selection(req, include_all_types: bool) -> Dict[str, dict]:
+    """What each of the four worksheets should carry.
+
+    Returns {type: {"ids": [...], "tags": [...], "selected": bool}}. Identifiers
+    and tags for a type the user did not pick come from the registry the schema
+    built, never from a literal list.
+    """
+    chosen_type = (req.equipment_type or "").strip()
+    chosen_ids  = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+
+    out: Dict[str, dict] = {}
+    for sheet in SHEETS:
+        config = EQUIPMENT_REGISTRY.get(sheet) or {}
+        tables = list(config.get("tables") or [])
+        if sheet == chosen_type:
+            # The user's own selection, exactly as sent — including tag order.
+            ids  = [e for e in chosen_ids if e in tables] or chosen_ids
+            tags = [t for t in (req.tags or [])]
+            out[sheet] = {"ids": ids, "tags": tags, "selected": True}
+        elif include_all_types and tables:
+            out[sheet] = {"ids": tables, "tags": list(config.get("tags") or {}),
+                          "selected": True}
+        else:
+            out[sheet] = {"ids": [], "tags": [], "selected": False}
+    return out
+
+
+def _fetch_one(equipment_type: str, table: str, tags: Sequence[str],
+               from_dt: str, to_dt: str, interval: str, agg: str,
+               page_size: int) -> dict:
+    """One device's rows plus its duplicate statistics. Own session, read-only."""
+    db = SessionLocal()
+    try:
+        # Only the tags this device's own table actually has. A type whose devices
+        # differ (ICR1 has 17 combiner boxes per inverter, ICR2 has 13) would
+        # otherwise ask one table for another's column.
+        own = {t["column_name"] for t in ReportsRepository.get_tags(db, equipment_type, table)}
+        use = [t for t in tags if t in own] or sorted(own)
+        result = ReportsRepository.get_report_data(
+            db=db, equipment_type=equipment_type, equipment_id=table, tags=use,
+            from_datetime=from_dt, to_datetime=to_dt, interval=interval,
+            agg_function=agg, page=1, page_size=page_size, compute_total=False,
+        )
+        quality = data_quality.for_equipment(db, table, use, from_dt, to_dt)
+        return {"table": table, "result": result, "quality": quality, "error": None}
+    except Exception as exc:                                       # noqa: BLE001
+        logger.error("Four-sheet export: %s failed: %s", table, exc, exc_info=True)
+        return {"table": table, "result": None, "quality": None, "error": str(exc)}
+    finally:
+        db.close()
+
+
+def build(req, include_all_types: bool = False,
+          progress: Optional[Callable[[int, str], None]] = None):
+    """Build the workbook.
+
+    Returns (bytes, filename, report) where `report` carries the per-sheet record
+    counts, the data-quality summary and anything that went wrong — everything the
+    API response and the frontend toast need.
+    """
+    t0 = time.perf_counter()
+    from_dt = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    to_dt   = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
+    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
+    interval_label = intervals.interval_label(req.interval)
+    agg_label      = intervals.agg_label(req.interval, req.agg_function)
+    generated_at   = datetime.now()
+
+    selection = _selection(req, include_all_types)
+    jobs = [(sheet, table) for sheet in SHEETS for table in selection[sheet]["ids"]]
+    total_jobs = len(jobs)
+    if progress:
+        progress(2, f"Reading {total_jobs} equipment…")
+
+    # A device's share of its sheet's budget. Floor of 500 so a 60-combiner sheet
+    # still shows a usable slice of each box rather than a dozen rows.
+    budget: Dict[str, int] = {}
+    for sheet in SHEETS:
+        n = max(len(selection[sheet]["ids"]), 1)
+        budget[sheet] = max(SHEET_ROW_BUDGET // n, 500)
+
+    fetched: Dict[str, dict] = {}
+    done = 0
+    if jobs:
+        with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
+            futures = {
+                pool.submit(_fetch_one, sheet, table, selection[sheet]["tags"],
+                            from_dt, to_dt, interval, agg, budget[sheet]): (sheet, table)
+                for sheet, table in jobs
+            }
+            for fut in as_completed(futures):
+                sheet, table = futures[fut]
+                fetched[f"{sheet}|{table}"] = fut.result()
+                done += 1
+                if progress:
+                    progress(2 + int(done / total_jobs * 70), f"Read {done}/{total_jobs} equipment")
+
+    # ── Assemble and write ────────────────────────────────────────────────────
+    import io
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"constant_memory": True, "in_memory": True})
+    fmt = report_excel.make_formats(wb)
+    used: set = set()
+
+    report = {
+        "sheets": [], "errors": [], "truncated": [],
+        "include_all_types": bool(include_all_types),
+        "generated_at": generated_at.isoformat(timespec="seconds"),
+    }
+    all_quality: List[dict] = []
+
+    for idx, sheet in enumerate(SHEETS):
+        sel = selection[sheet]
+        rows: List[dict] = []
+        columns: List[str] = ["timestamp", "_equipment"]
+        qualities: List[dict] = []
+        truncated = False
+
+        for table in sel["ids"]:
+            got = fetched.get(f"{sheet}|{table}") or {}
+            if got.get("error"):
+                report["errors"].append({"sheet": sheet, "equipment": table,
+                                         "error": got["error"]})
+                continue
+            result = got.get("result") or {}
+            if got.get("quality"):
+                qualities.append(got["quality"])
+            for col in result.get("columns", []):
+                if col != "timestamp" and col not in columns:
+                    columns.append(col)
+            for row in result.get("rows", []):
+                if len(rows) >= SHEET_ROW_BUDGET:
+                    truncated = True
+                    break
+                # NULL stays NULL: a missing reading must not become 0. The sheet
+                # renderer writes an em dash for None.
+                rows.append({"_equipment": table, **row})
+            if truncated:
+                break
+
+        if truncated:
+            report["truncated"].append(sheet)
+
+        all_quality.extend(qualities)
+        q = data_quality.combine(qualities) if qualities else None
+
+        meta_fields = [
+            ("Plant",              site.SITE_NAME),
+            ("Location",           site.SITE_LOCATION),
+            ("Equipment Category", sheet),
+            ("Equipment",          ", ".join(sel["ids"]) if sel["ids"] else "Not selected"),
+            ("From",               _fmt_dt(req.from_datetime)),
+            ("To",                 _fmt_dt(req.to_datetime)),
+            ("Interval",           interval_label),
+            ("Aggregation",        agg_label),
+            ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
+            ("Records",            f"{len(rows):,}"),
+        ]
+        if q:
+            meta_fields += [
+                ("Source Records",      f"{q['source_records']:,}"),
+                ("Unique Measurements", f"{q['unique_records']:,}"),
+                ("Duplicates Removed",  f"{q['duplicate_records']:,} "
+                                        f"({q['duplicate_pct']:.4f}%)"),
+                ("Conflicts Flagged",   f"{q['conflicting_groups']:,}"),
+            ]
+
+        header = {
+            "subtitle": f"{sheet} — Data Report",
+            "meta_fields": meta_fields,
+        }
+        if not sel["selected"]:
+            message = NOT_SELECTED.format(type=sheet)
+        else:
+            message = NO_RECORDS.format(type=sheet, frm=_fmt_dt(req.from_datetime),
+                                        to=_fmt_dt(req.to_datetime))
+
+        report_excel.write_report_sheet(
+            wb, fmt, report_excel.safe_sheet_name(sheet, used), header,
+            columns, rows, units.header_of, nodata_message=message,
+        )
+        report["sheets"].append({
+            "name": sheet, "selected": sel["selected"],
+            "equipment": list(sel["ids"]), "records": len(rows),
+            "columns": [c for c in columns if c != "timestamp"],
+            "truncated": truncated, "quality": q,
+        })
+        if progress:
+            progress(74 + int((idx + 1) / len(SHEETS) * 24),
+                     f"Wrote {sheet} ({len(rows):,} records)")
+
+    wb.close()
+    data = buf.getvalue()
+
+    report["quality"] = data_quality.combine(all_quality) if all_quality else None
+    report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
+    filename = f"Meenakshi_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+
+    logger.info(
+        "Four-sheet workbook | %s | sheets=%s | rows=%s | %d bytes | %.0f ms",
+        "all four types" if include_all_types else req.equipment_type,
+        {s["name"]: s["records"] for s in report["sheets"]},
+        sum(s["records"] for s in report["sheets"]), len(data),
+        (time.perf_counter() - t0) * 1000,
+    )
+    if progress:
+        progress(100, "Workbook ready.")
+    return data, filename, report
