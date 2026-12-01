@@ -1,18 +1,19 @@
 // src/components/Sidebar/Sidebar.jsx
 import React from 'react'
-import { NavLink, useLocation } from 'react-router-dom'
+import { NavLink } from 'react-router-dom'
 import {
   MdDashboard, MdBarChart, MdAssignment, MdAnalytics, MdTune, MdSchedule,
-  MdSettings, MdChevronLeft, MdChevronRight, MdExpandMore, MdExpandLess } from 'react-icons/md'
+  MdSettings, MdChevronLeft, MdChevronRight } from 'react-icons/md'
 import { useApp } from '../../utils/AppContext'
 
 // A nav entry is either a link or a group of links. `hidden: true` keeps an item
 // out of the sidebar while leaving its route reachable by URL.
 //
-// Reporting is a group rather than five siblings because the four report pages
-// are variations on one job, and a flat list of five would read as five
-// unrelated destinations. Report Automation - the existing builder - is the
-// first child, so nothing that worked before is now harder to reach.
+// Reporting is a section rather than five siblings because the report pages are
+// variations on one job, and a flat list would read as five unrelated
+// destinations. It is always open - see NavGroup. Report Automation - the
+// existing builder - is the first child, so nothing that worked before is now
+// harder to reach.
 const NAV_ITEMS = [
   { label: 'Dashboard', path: '/dashboard', icon: MdDashboard, group: 'Operations' },
   {
@@ -30,18 +31,15 @@ const NAV_ITEMS = [
 
 const GROUPS = ['Operations', 'Monitoring', 'Admin']
 
-/** An expandable group of links. */
+/** A section of links, always open.
+ *
+ * There is no disclosure control. Five report pages is a short list and it
+ * fits, so hiding it behind an arrow only adds a click and a piece of state
+ * that can be in the wrong position when the page loads. The heading is a
+ * label, not a button: nothing about it invites a click that would do nothing.
+ */
 function NavGroup({ item, collapsed }) {
-  const { pathname } = useLocation()
-  const childActive = item.children.some(c => pathname.startsWith(c.path))
-
-  // Open when one of its pages is showing, and otherwise remembered per session.
-  // A group that shut itself every time you navigated inside it would fight the
-  // person using it.
-  const [open, setOpen] = React.useState(childActive)
-  React.useEffect(() => { if (childActive) setOpen(true) }, [childActive])
-
-  // Collapsed to the icon rail there is no room for a disclosure, so the group
+  // Collapsed to the icon rail there is no room for a heading, so the section
   // renders as its children's icons - still one click to every page.
   if (collapsed) {
     return (
@@ -62,33 +60,23 @@ function NavGroup({ item, collapsed }) {
 
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => setOpen(o => !o)}
-        aria-expanded={open}
-        className={'nav-item w-full text-left' + (childActive && !open ? ' active' : '')}
-      >
+      <div className="nav-item cursor-default select-none">
         <item.icon className="text-[17px] flex-shrink-0" />
-        <span className="text-[13px] truncate flex-1">{item.label}</span>
-        {open
-          ? <MdExpandLess className="text-[16px] flex-shrink-0 opacity-70" />
-          : <MdExpandMore className="text-[16px] flex-shrink-0 opacity-70" />}
-      </button>
+        <span className="text-[13px] truncate">{item.label}</span>
+      </div>
 
-      {open && (
-        <div className="ml-[18px] border-l border-ge-border pl-1.5">
-          {item.children.map(c => (
-            <NavLink
-              key={c.path}
-              to={c.path}
-              className={({ isActive }) => 'nav-item' + (isActive ? ' active' : '')}
-            >
-              <c.icon className="text-[15px] flex-shrink-0" />
-              <span className="text-[12px] truncate">{c.label}</span>
-            </NavLink>
-          ))}
-        </div>
-      )}
+      <div className="ml-[18px] border-l border-ge-border pl-1.5">
+        {item.children.map(c => (
+          <NavLink
+            key={c.path}
+            to={c.path}
+            className={({ isActive }) => 'nav-item' + (isActive ? ' active' : '')}
+          >
+            <c.icon className="text-[15px] flex-shrink-0" />
+            <span className="text-[12px] truncate">{c.label}</span>
+          </NavLink>
+        ))}
+      </div>
     </div>
   )
 }
