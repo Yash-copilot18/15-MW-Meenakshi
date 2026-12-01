@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    logger.info("Starting %s — %s", site.SITE_NAME, site.SITE_LOCATION)
+    logger.info("Starting %s - %s", site.SITE_NAME, site.SITE_LOCATION)
 
     # Load the schema once, then derive the equipment registry from it. Both are
     # best-effort: a database that is briefly unreachable must not stop the

@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import text
+from app import site
 from app.database.session import engine
 from app.database.connection import test_raw_connection
 import time
@@ -13,7 +14,7 @@ router = APIRouter(tags=["Health"])
 def health_check():
     return {
         "status": "ok",
-        "service": "GE Solar Monitoring API",
+        "service": f"{site.SITE_NAME} Monitoring API",
         "version": "1.0.0",
     }
 

@@ -1,9 +1,23 @@
-fastapi
-uvicorn[standard]
-sqlalchemy
-pyodbc
-pydantic
-pydantic-settings
-python-dotenv
-openpyxl
-xlsxwriter
+# Pinned, not floating.
+#
+# These are the exact versions this application has been run and verified on.
+# An unpinned list installs whatever is newest on the day someone sets up a
+# second machine, and the two installations then differ in ways nobody chose -
+# which is how a working project stops working on a colleague's laptop.
+#
+# Python 3.13 is what these were resolved against.
+
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+starlette==1.6.0
+anyio==4.14.2
+
+SQLAlchemy==2.0.52
+pyodbc==5.3.0
+
+pydantic==2.13.4
+pydantic-settings==2.15.0
+python-dotenv==1.2.3
+
+openpyxl==3.1.5
+XlsxWriter==3.2.9

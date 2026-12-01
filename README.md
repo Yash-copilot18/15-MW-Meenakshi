@@ -71,21 +71,34 @@ service, spring charged, remote position) are never reported as alarms.
 
 ---
 
+## Setting it up
+
+Once per machine:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+
+That creates `Backend\venv`, installs the pinned Python and Node packages,
+copies both `.env` templates if they are missing, lists the SQL Server ODBC
+drivers it can see, and finishes by connecting to the database and printing
+the server, database and table count. It never overwrites an existing `.env`,
+so running it twice is safe, and it starts nothing.
+
+Then edit `Backend\.env` and set `DB_SERVER` to this machine's SQL Server
+instance.
+
+Python packages are **pinned** in `requirements.txt` to the versions this
+application has been run and verified on. An unpinned list installs whatever
+is newest on the day a colleague sets up a second machine, and the two
+installations then differ in ways nobody chose.
+
 ## Running it
 
 Two terminals. The backend must be started from the `Backend` folder —
 `load_dotenv()` resolves `.env` relative to the working directory.
 
 **Backend** (port 8001, so it can sit beside another plant's API on 8000):
-
-```powershell
-cd Backend
-python -m venv venv
-venv\Scripts\pip install -r requirements.txt
-copy .env.example .env
-```
-
-Edit `.env` with the SQL Server name, then:
 
 ```powershell
 cd Backend
