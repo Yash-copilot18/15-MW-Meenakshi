@@ -422,3 +422,25 @@ export function FormGroup({ label, children, className = '' }) {
     </div>
   )
 }
+
+// ── Pending area ──────────────────────────────────────────────────────────────
+// Marks a section whose backend is not built yet.
+//
+// The alternative — sample rows, a plausible-looking chart — is worse than an
+// empty box, because on a monitoring screen a number that looks real IS real to
+// whoever reads it. This says plainly that nothing is connected here, and names
+// what will fill it, so a page under construction can never be mistaken for a
+// page reporting zero generation.
+export function Pending({ label, note, height = 'h-44', icon = '◻' }) {
+  return (
+    <div
+      className={`${height} rounded-md border border-dashed border-ge-border2
+                  bg-ge-elevated/30 flex flex-col items-center justify-center gap-1 text-center px-4`}
+    >
+      <div className="text-ge-text3 text-lg leading-none">{icon}</div>
+      <div className="text-[12px] text-ge-text2 font-medium">{label}</div>
+      {note && <div className="text-[11px] text-ge-text3 max-w-md">{note}</div>}
+      <div className="status-pill pill-amber mt-1">Awaiting backend</div>
+    </div>
+  )
+}

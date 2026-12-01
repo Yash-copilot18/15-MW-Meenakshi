@@ -6,15 +6,16 @@ import { Spinner } from '../components/Common'
 // writer and the PDF stack. Dashboard is the landing route and so is NOT lazy:
 // splitting it would only add a round trip before the first paint.
 //
-// This site serves the Dashboard and the Reports. The other pages from the shared
-// UI are not routed here because this plant has no equipment behind them — no
-// plant controller to trend, no tracker rows, no alarm log — and a menu entry
-// that opens an empty page is worse than no entry. Settings stays, since it is
-// about the application rather than the plant.
+// Settings has no sidebar entry but keeps its route, so a bookmarked URL still
+// works. Everything else here is reachable from the sidebar.
 import Dashboard from '../pages/Dashboard/Dashboard'
 
-const Reports  = lazy(() => import('../pages/Reports/Reports'))
-const Settings = lazy(() => import('../pages/Settings/Settings'))
+const Reports       = lazy(() => import('../pages/Reports/Reports'))
+const DGRReports    = lazy(() => import('../pages/DGRReports/DGRReports'))
+const Analytics     = lazy(() => import('../pages/Analytics/Analytics'))
+const Preconfigured = lazy(() => import('../pages/Preconfigured/Preconfigured'))
+const Scheduled     = lazy(() => import('../pages/Scheduled/Scheduled'))
+const Settings      = lazy(() => import('../pages/Settings/Settings'))
 
 /** Shown for the moment a page's chunk is in flight. */
 function PageLoading() {
@@ -29,11 +30,15 @@ export default function AppRoutes() {
   return (
     <Suspense fallback={<PageLoading />}>
       <Routes>
-        <Route path="/"          element={<Navigate to="/dashboard" replace />} />
-        <Route path="/dashboard" element={<Dashboard />} />
-        <Route path="/reports"   element={<Reports />} />
-        <Route path="/settings"  element={<Settings />} />
-        <Route path="*"          element={<Navigate to="/dashboard" replace />} />
+        <Route path="/"              element={<Navigate to="/dashboard" replace />} />
+        <Route path="/dashboard"     element={<Dashboard />} />
+        <Route path="/reports"       element={<Reports />} />
+        <Route path="/dgr"           element={<DGRReports />} />
+        <Route path="/analytics"     element={<Analytics />} />
+        <Route path="/preconfigured" element={<Preconfigured />} />
+        <Route path="/scheduled"     element={<Scheduled />} />
+        <Route path="/settings"      element={<Settings />} />
+        <Route path="*"              element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </Suspense>
   )
