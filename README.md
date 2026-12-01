@@ -1,0 +1,166 @@
+# 15 MW Meenakshi — Solar Monitoring
+
+Monitoring and reporting for the 15 MW solar plant at Sivagangai District,
+Tamil Nadu. Same interface as the other Trinity Touch plant installations; the
+data layer is this plant's own, because the topology is different.
+
+---
+
+## What the plant looks like to this application
+
+Read from the `ACE15MW` historian — 89 tables, discovered at startup rather
+than listed in code:
+
+| Equipment type | Count | Example table |
+|---|---|---|
+| Inverter | 4 | `ICR1_INVERTER1` |
+| String Combiner | 60 | `ICR1_INVERTER1_SMB1` |
+| Energy Meter (MFM) | 7 | `ICR1_OG_MFM` |
+| Breaker (VCB) | 4 | `ICR1_IC1_VCB` |
+| Protection Relay | 4 | `ICR1_IC1_RELAY` |
+| Annunciator | 4 | `ICR1_IC1_ANNUNCIATOR` |
+| Transformer (IDT) | 2 | `ICR1_IDT` |
+| Weather Station | 1 | `WMS` |
+
+Two inverter control rooms with two inverters each. ICR1 carries 17 combiner
+boxes per inverter, ICR2 carries 13. ICR2 feeds through ICR1's outgoing
+feeder, so **`ICR1_OG_MFM` is the whole plant's export meter**.
+
+**There is no plant controller table.** Plant power comes from
+`DASHBORAD_TREND."ACTIVE POWER"` (kW, one sample a minute) and plant energy
+from the outgoing meter. That is the main structural difference from a site
+that exports a PPC block, and the reason `app/routers/dashboard.py` is written
+for this plant rather than shared.
+
+### Units are not uniform — this matters
+
+| Column family | Unit |
+|---|---|
+| `TODAY_*` energy (`TODAY_EXPORT_ENERGY`, `TODAY_GENERATION`) | **kWh** |
+| `TOTAL_*` energy (`TOTAL_EXPORT_ENERGY`, `TOTAL_GENERATION`) | **MWh** |
+| `ACTIVE POWER`, `AC_POWER`, `DC_POWER` | kW |
+
+Established from the data, not assumed: on 2026-12-01 the outgoing meter read
+`TODAY_EXPORT_ENERGY` 28,666 while `TOTAL_EXPORT_ENERGY` rose by exactly
+28.666 over the same day, and the same relationship holds on every day in the
+archive.
+
+### The meter reports impossible days
+
+Six days carry a spike — 2,154,172 kWh on 2026-10-27, against a plant that
+cannot export more than 15 MW × 24 h. Samples above nameplate × 24 h (+10%
+headroom) are rejected before anything is summed; see
+`site.DAILY_ENERGY_CEILING_KWH`. On every day where the archive is complete,
+the surviving meter reading and an independent integral of the power channel
+agree to within 0.25 MWh. Without the guard, "yearly energy" read 16,281 MWh
+against a lifetime meter of 4,989 MWh.
+
+### Performance ratio reads above 100%
+
+`INSTALLED_CAPACITY_MW` is the 15 MW **AC** rating, and referencing energy to
+AC capacity when the array is oversized gives roughly 113%. The figure is not
+clamped, because a clamp would hide it. Set `INSTALLED_CAPACITY_MW` to the DC
+nameplate (kWp) once it is known and the ratio lands where it should.
+
+### Alarms
+
+This database has no alarm log. The dashboard's alarm panel reads the boolean
+trip flags on the annunciators, relays and breakers instead, so it shows
+conditions **standing now** rather than a history. Healthy-state flags (CB in
+service, spring charged, remote position) are never reported as alarms.
+
+---
+
+## Running it
+
+Two terminals. The backend must be started from the `Backend` folder —
+`load_dotenv()` resolves `.env` relative to the working directory.
+
+**Backend** (port 8001, so it can sit beside another plant's API on 8000):
+
+```powershell
+cd Backend
+python -m venv venv
+venv\Scripts\pip install -r requirements.txt
+copy .env.example .env
+```
+
+Edit `.env` with the SQL Server name, then:
+
+```powershell
+cd Backend
+venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001
+```
+
+The startup log states what it found — the schema table count, the equipment
+registry, and the CORS origins it will accept. If the dashboard shows "Failed
+to load data", check that line first: a browser origin missing from
+`CORS_ORIGINS` is the usual cause.
+
+**Frontend** (port 5175):
+
+```powershell
+cd Frontend
+npm install
+npm run dev -- --port 5175 --strictPort
+```
+
+Then open <http://localhost:5175>. `Frontend/.env` sets `VITE_API_URL`; it
+defaults to `http://localhost:8001`.
+
+Windows Authentication is used for SQL Server, so no credentials are stored.
+`.env` is git-ignored and must never be committed.
+
+---
+
+## Layout
+
+```
+Backend/
+  app/
+    site.py                     who this installation is; plant topology;
+                                the equipment grouping and unit inference
+    main.py                     app, CORS, startup (schema + registry)
+    config.py                   nameplate capacity
+    routers/
+      dashboard.py              KPIs, trends, energy, temps, alarms
+      reports_v2.py             equipment, tags, data, CSV/Excel export
+      health.py                 /health, /db-test
+    repositories/
+      reports_repository.py     paged report queries; registry built at startup
+    services/
+      dedup.py                  one record per device+tag+second
+      schema_cache.py           the schema, loaded once
+      intervals.py              interval and aggregation rules
+      report_excel.py           workbook generation
+Frontend/
+  src/
+    utils/site.js               site name and location, one place
+    pages/Dashboard             the operations dashboard
+    pages/Reports               report builder and exports
+    pages/Settings
+```
+
+### Duplicate handling
+
+`services/dedup.py` is carried over deliberately. The same historian family
+writes retransmitted polls at the other site — 4.55% of rows there — and the
+guard costs nothing where it is not needed. One record is kept per
+(device, tag, second), the blank reconnect snapshot losing to the one that
+carries the live plant. No historian record is ever deleted or rewritten.
+
+---
+
+## What this version does not include
+
+Scoped to the dashboard and the reports. Not built, and deliberately not
+routed rather than left as menu entries that open empty pages:
+
+- **Forecasting.** Needs months of history to validate honestly; the archive
+  starts 2026-10-22.
+- **DGR / MGR / YGR report formats.** The `DGR` table here has a different
+  shape from the other site's, and its per-inverter columns carry spikes
+  (2,340 MWh on 2026-11-30 against a metered 101.5), so it needs its own
+  design rather than a port.
+- **Scheduled email reports, saved reports, user management.**
+- **Tracker and isolator pages.** This plant has no tracker rows.

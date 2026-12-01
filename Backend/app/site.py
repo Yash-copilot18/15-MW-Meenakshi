@@ -1,0 +1,210 @@
+# app/site.py
+"""
+Who this installation is, and what the plant is made of.
+
+Everything site-specific lives here so the rest of the application stays the
+same code as the other sites. Nothing below is copied from another plant: the
+equipment registry is built from THIS database's own schema at startup, so a
+combiner box added in the field appears in the reports without an edit here.
+
+Plant topology, read from ACE15MW
+---------------------------------
+Two inverter control rooms, two inverters each:
+
+    ICR1_INVERTER1   ICR1_INVERTER2   ICR2_INVERTER1   ICR2_INVERTER2
+
+Each inverter carries its own string combiner boxes (ICR1 has 17 per inverter,
+ICR2 has 13), one weather station serves the plant, and the switchgear is
+metered by MFMs with VCBs, protection relays and annunciators beside them.
+
+There is no plant controller table here. Plant power comes from
+DASHBORAD_TREND."ACTIVE POWER", and the day's energy from DGR, which the SCADA
+writes as a daily summary - a different arrangement from a site that exports a
+PPC block, and the reason the dashboard queries in this project are its own.
+"""
+
+from typing import Dict, List
+import re
+
+from app.config import get_installed_capacity_mw
+
+# ── Identity ─────────────────────────────────────────────────────────────────
+SITE_NAME      = "15 MW Meenakshi"
+SITE_LOCATION  = "Sivagangai District, Tamil Nadu"
+SITE_SHORT     = "Meenakshi"
+# Nameplate, used for every performance-ratio calculation. Overridable with
+# INSTALLED_CAPACITY_MW so a re-rating does not need a code change.
+PLANT_CAPACITY_MW = get_installed_capacity_mw()
+
+# Latitude/longitude of Sivagangai, used only for sunrise/sunset context.
+SITE_LAT = 9.8433
+SITE_LON = 78.4809
+
+# ── Tables that are not equipment ────────────────────────────────────────────
+# DGR is the SCADA's own daily summary and DASHBORAD_TREND is the dashboard
+# series; both are read directly by the dashboard rather than offered as
+# selectable equipment. FTP is the file-transfer snapshot the SCADA writes for
+# the off-site uploader - the same values, already covered elsewhere.
+NON_EQUIPMENT_TABLES = frozenset({"DGR", "DASHBORAD_TREND", "FTP"})
+
+# The dashboard's own sources.
+TREND_TABLE   = "DASHBORAD_TREND"
+TREND_POWER   = "ACTIVE POWER"      # kW, 1-minute. Note the space in the name.
+TREND_GHI     = "GHI"
+TREND_GTI     = "GTI"
+DGR_TABLE     = "DGR"
+WMS_TABLE     = "WMS"
+
+# The four inverters, in display order.
+INVERTERS = ["ICR1_INVERTER1", "ICR1_INVERTER2", "ICR2_INVERTER1", "ICR2_INVERTER2"]
+
+# Per-inverter daily and lifetime generation columns in DGR (kWh).
+DGR_TODAY_GEN = {inv: f"{inv}_TODAY_GENERATION" for inv in INVERTERS}
+DGR_TOTAL_GEN = {inv: f"{inv}_TOTAL_GENERATION" for inv in INVERTERS}
+DGR_YDAY_GEN  = {inv: f"{inv}_YESTERDAY_GENERATION" for inv in INVERTERS}
+
+# The outgoing meter occasionally reports an impossible day: 2,154,172 kWh on
+# 2026-10-27, and five more like it, against a plant that cannot physically
+# export more than its nameplate times 24 hours. Those samples are rejected
+# before anything is summed. The ceiling carries 10% headroom so a genuine
+# record day is never discarded, and it is a sanity bound rather than a
+# calibration - on every day where the archive is complete, the surviving meter
+# reading and an independent integral of the power channel agree to within
+# 0.25 MWh.
+DAILY_ENERGY_CEILING_KWH = PLANT_CAPACITY_MW * 24.0 * 1000.0 * 1.1
+
+# Export metering. The outgoing feeders are what the grid actually receives.
+EXPORT_METERS = ["ICR1_OG_MFM", "ICR2_ICOG_MFM"]
+
+# Inverter temperature shown on the dashboard. Each inverter reports four IGBT
+# sensors; the cabinet reading is the one that represents the machine.
+INVERTER_TEMP_COL = "CABINET_TEMPRETURE"      # the SCADA's spelling
+INVERTER_POWER_COL = "AC_POWER"
+INVERTER_TODAY_GEN = "TODAY_GENERATION"
+
+# Annunciators, relays and breakers carry the plant's trip flags. There is no
+# alarm log in this database, so the dashboard's alarm panel reads these
+# instead: a flag that is true is a condition standing right now.
+ALARM_SOURCES = {
+    "ANNUNCIATOR": "Annunciator",
+    "RELAY":       "Protection relay",
+    "VCB":         "Breaker",
+}
+# Flags that mean "healthy" rather than "in alarm", so they are never reported.
+ALARM_IGNORE_TAGS = frozenset({
+    "SPARE", "CB_IN_SERVICE", "LOCAL_POSITION", "REMOTE_POSITION",
+    "SPRING_CHARGING", "BREAKER_ON", "RELAY_OUT_OF_SERVICE",
+})
+
+
+# ── Equipment grouping ───────────────────────────────────────────────────────
+# Each rule claims the tables whose name matches, in order: the first match
+# wins, so the combiner-box rule has to be tried before the inverter rule.
+_GROUPS = [
+    ("String Combiner",   re.compile(r"^ICR\d+_INVERTER\d+_SMB\d+$")),
+    ("Inverter",          re.compile(r"^ICR\d+_INVERTER\d+$")),
+    ("Energy Meter",      re.compile(r"_MFM$")),
+    ("Breaker",           re.compile(r"_VCB$")),
+    ("Protection Relay",  re.compile(r"_RELAY$")),
+    ("Annunciator",       re.compile(r"_ANNUNCIATOR$")),
+    ("Transformer",       re.compile(r"_IDT$")),
+    ("Weather Station",   re.compile(r"^WMS$")),
+]
+
+# ── Units, inferred from the tag name ────────────────────────────────────────
+# The historian stores no unit metadata, so it is read off the name. Ordered:
+# the first pattern that matches wins, which is why ENERGY precedes POWER.
+_UNITS = [
+    (re.compile(r"(ENERGY|GENERATION|EXPORT|IMPORT)$"), "kWh"),
+    (re.compile(r"CUMMULATIVE_(GHI|GTI)"),              "kWh/m2"),
+    (re.compile(r"APPARANT_POWER"),                     "kVA"),
+    (re.compile(r"REACTIVE_POWER"),                     "kVAR"),
+    (re.compile(r"POWER_FACTOR"),                       ""),
+    (re.compile(r"POWER"),                              "kW"),
+    (re.compile(r"VOLTAGE"),                            "V"),
+    (re.compile(r"CURRENT"),                            "A"),
+    (re.compile(r"FREQUENCY"),                          "Hz"),
+    (re.compile(r"(GHI|GTI|IRRADI)"),                   "W/m2"),
+    (re.compile(r"(TEMP|TEMPRETURE|TEMPERATURE|WTI|OTI)"), "C"),
+    (re.compile(r"HUMIDITY"),                           "%"),
+    (re.compile(r"WIND_SPEED"),                         "m/s"),
+    (re.compile(r"WIND_DIRECTION"),                     "deg"),
+    (re.compile(r"PRES+URE"),                           "hPa"),
+    (re.compile(r"RAIN"),                               "mm"),
+    (re.compile(r"RESISTANCE"),                         "ohm"),
+    (re.compile(r"AVALABILITY|AVAILABILITY"),           "%"),
+    (re.compile(r"YIELD"),                              "kWh/kWp"),
+]
+
+_LABEL_FIXES = {
+    "TEMPRETURE": "Temperature", "APPARANT": "Apparent", "AVALABILITY": "Availability",
+    "PRESURE": "Pressure", "CUMMULATIVE": "Cumulative", "IRRADITION": "Irradiation",
+    "REALY": "Relay", "MFM": "MFM", "SMB": "SMB", "VCB": "VCB", "IDT": "IDT",
+    "GHI": "GHI", "GTI": "GTI", "DC": "DC", "AC": "AC", "IGBT": "IGBT",
+    "ICR": "ICR", "OG": "OG", "IC": "IC", "SPD": "SPD", "UV": "UV", "OV": "OV",
+    "OC": "OC", "EF": "EF", "EMR": "EMR", "WTI": "WTI", "OTI": "OTI",
+    "RY": "RY", "YB": "YB", "BR": "BR", "FTP": "FTP",
+}
+
+_META = {"TimeCol", "MSecCol", "LocalCol", "UserCol", "ReasonCol", "UniID", "TraID"}
+
+
+def unit_for(tag: str) -> str:
+    """The unit a tag is measured in, read off its name."""
+    up = tag.upper()
+    for pat, unit in _UNITS:
+        if pat.search(up):
+            return unit
+    return ""
+
+
+def label_for(tag: str) -> str:
+    """A readable label: ICR1_INVERTER1_TODAY_GENERATION -> ICR1 Inverter1 Today Generation."""
+    words = []
+    for w in tag.replace(" ", "_").split("_"):
+        if not w:
+            continue
+        words.append(_LABEL_FIXES.get(w.upper(), w.capitalize() if not w.isdigit() else w))
+    return " ".join(words)
+
+
+def group_of(table: str) -> str:
+    """Which equipment type a table belongs to, or '' when it is not equipment."""
+    if table in NON_EQUIPMENT_TABLES:
+        return ""
+    for name, pat in _GROUPS:
+        if pat.search(table):
+            return name
+    return "Other"
+
+
+def build_registry(schema: Dict[str, Dict[str, str]]) -> Dict[str, dict]:
+    """The equipment registry for THIS plant, from the live schema.
+
+    `schema` is {table: {column: sql_type}}, as the schema cache holds it. Each
+    equipment type gets the tables that match its pattern and the union of their
+    measurement columns, so a type whose devices differ slightly - ICR1 has 17
+    combiner boxes per inverter and ICR2 has 13 - still offers every tag, and the
+    report layer skips the ones a given device does not have.
+    """
+    out: Dict[str, dict] = {}
+    for table, cols in sorted(schema.items()):
+        if "TimeCol" not in cols:
+            continue
+        g = group_of(table)
+        if not g:
+            continue
+        entry = out.setdefault(g, {"tables": [], "time_col": "TimeCol", "tags": {}})
+        entry["tables"].append(table)
+        for c in cols:
+            if c in _META or c in entry["tags"]:
+                continue
+            entry["tags"][c] = {"unit": unit_for(c), "label": label_for(c)}
+    for entry in out.values():
+        entry["tables"].sort(key=_natural)
+    return out
+
+
+def _natural(name: str) -> List:
+    """Sort SMB10 after SMB9, not after SMB1."""
+    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", name)]
