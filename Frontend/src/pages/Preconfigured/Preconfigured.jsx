@@ -11,63 +11,67 @@ import React from 'react'
 import { MdPlayArrow, MdVisibility } from 'react-icons/md'
 import { PageHeader, FormRow, FormGroup, SearchInput, Pending } from '../../components/Common'
 
-const CATEGORIES = ['All', 'Generation', 'Equipment', 'Weather', 'Electrical']
+// The categories are the four equipment types the plant reports on, so a
+// template's category says which tables it reads rather than describing it in
+// the abstract. Nothing here is selectable that the Equipment Type dropdown
+// does not also offer.
+const CATEGORIES = ['All', 'Inverter', 'SMB', 'MFM', 'IDT']
 
 // Each template maps onto real tables in ACE15MW.
 const TEMPLATES = [
   {
     id: 'daily-generation',
     name: 'Daily Generation Summary',
-    category: 'Generation',
+    category: 'MFM',
     detail: 'Plant export per interval with peak power and cumulative total.',
+    source: 'ICR1_OG_MFM',
+  },
+  {
+    id: 'monthly-generation',
+    name: 'Monthly Generation',
+    category: 'MFM',
+    detail: 'Export totalled by calendar month, from the outgoing meter.',
     source: 'ICR1_OG_MFM',
   },
   {
     id: 'inverter-performance',
     name: 'Inverter Performance',
-    category: 'Equipment',
+    category: 'Inverter',
     detail: 'AC and DC power, voltage, current and generation for all four inverters.',
     source: 'ICR1/ICR2_INVERTER1/2',
   },
   {
     id: 'inverter-thermal',
     name: 'Inverter Thermal',
-    category: 'Equipment',
+    category: 'Inverter',
     detail: 'Cabinet and the four IGBT temperatures, with ambient alongside.',
     source: 'ICR1/ICR2_INVERTER1/2',
   },
   {
     id: 'string-currents',
     name: 'String Combiner Currents',
-    category: 'Equipment',
-    detail: 'Per-string current and DC power across all sixty combiner boxes.',
+    category: 'SMB',
+    detail: 'Per-string current and DC power across all sixty monitoring boxes.',
     source: '60 × *_SMB*',
   },
   {
-    id: 'weather',
-    name: 'Weather Station',
-    category: 'Weather',
-    detail: 'GHI, GTI, module and ambient temperature, wind, humidity and rain.',
-    source: 'WMS',
+    id: 'smb-generation',
+    name: 'SMB Generation',
+    category: 'SMB',
+    detail: 'DC generation per box, as the rise in its counter over the period.',
+    source: '60 × *_SMB*',
   },
   {
     id: 'energy-meters',
     name: 'Energy Meter Readings',
-    category: 'Electrical',
+    category: 'MFM',
     detail: 'Import and export energy, power, power factor and frequency per meter.',
     source: '7 × *_MFM',
   },
   {
-    id: 'switchgear-status',
-    name: 'Switchgear Status',
-    category: 'Electrical',
-    detail: 'Breaker positions, protection relay flags and annunciator trips.',
-    source: '*_VCB, *_RELAY, *_ANNUNCIATOR',
-  },
-  {
     id: 'transformer',
     name: 'Transformer Temperatures',
-    category: 'Equipment',
+    category: 'IDT',
     detail: 'Oil and winding temperature indicators for both inverter duty transformers.',
     source: 'ICR1_IDT, ICR2_IDT',
   },

@@ -97,18 +97,28 @@ ALARM_IGNORE_TAGS = frozenset({
 })
 
 
+# Not selectable as equipment, by decision rather than by omission: the
+# switchgear tables (*_VCB, *_RELAY, *_ANNUNCIATOR) and the weather station.
+# They are still read elsewhere - the dashboard's alarm panel reads the trip
+# flags straight from the switchgear tables, and WMS supplies irradiance and
+# temperature to the KPI and performance-ratio calculations. Dropping them from
+# the registry removes them from the Equipment Type dropdown only; no table is
+# touched and no query that already uses them changes.
+
 # ── Equipment grouping ───────────────────────────────────────────────────────
 # Each rule claims the tables whose name matches, in order: the first match
 # wins, so the combiner-box rule has to be tried before the inverter rule.
+# The four equipment types this plant reports on, named as the site names them.
+# SMB is the string monitoring box, MFM the multi-function meter, IDT the
+# inverter duty transformer.
+#
+# The order is the order the dropdown shows: the generating equipment first,
+# then what measures and carries its output.
 _GROUPS = [
-    ("String Combiner",   re.compile(r"^ICR\d+_INVERTER\d+_SMB\d+$")),
-    ("Inverter",          re.compile(r"^ICR\d+_INVERTER\d+$")),
-    ("Energy Meter",      re.compile(r"_MFM$")),
-    ("Breaker",           re.compile(r"_VCB$")),
-    ("Protection Relay",  re.compile(r"_RELAY$")),
-    ("Annunciator",       re.compile(r"_ANNUNCIATOR$")),
-    ("Transformer",       re.compile(r"_IDT$")),
-    ("Weather Station",   re.compile(r"^WMS$")),
+    ("Inverter", re.compile(r"^ICR\d+_INVERTER\d+$")),
+    ("SMB",      re.compile(r"^ICR\d+_INVERTER\d+_SMB\d+$")),
+    ("MFM",      re.compile(r"_MFM$")),
+    ("IDT",      re.compile(r"_IDT$")),
 ]
 
 # ── Units, inferred from the tag name ────────────────────────────────────────
@@ -169,13 +179,18 @@ def label_for(tag: str) -> str:
 
 
 def group_of(table: str) -> str:
-    """Which equipment type a table belongs to, or '' when it is not equipment."""
+    """Which equipment type a table belongs to, or '' when it is not selectable.
+
+    A table that matches no rule is NOT selectable. It used to fall into an
+    "Other" bucket, which would now quietly re-admit every switchgear table the
+    moment its rule was removed - the opposite of what dropping it was for.
+    """
     if table in NON_EQUIPMENT_TABLES:
         return ""
     for name, pat in _GROUPS:
         if pat.search(table):
             return name
-    return "Other"
+    return ""
 
 
 def build_registry(schema: Dict[str, Dict[str, str]]) -> Dict[str, dict]:
