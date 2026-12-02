@@ -394,26 +394,28 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
         if quality:
             all_quality.append(quality)
 
+        # The worksheet's metadata block: these seven fields and nothing else.
+        #
+        # Plant and Location are deliberately absent — the plant is already named
+        # in the title at A1, so repeating it here was duplication. Record counts
+        # and the duplicate statistics are absent too: they are not part of the
+        # report an engineer reads, and they still travel in full in the API
+        # response (`quality`, per sheet and in total), which is what the frontend
+        # reports and what the stored report index records. Nothing is merely
+        # hidden; these rows are never written.
+        #
+        # `report_excel.write_report_sheet` derives the header row from the length
+        # of this list, so shortening it moves the table up rather than leaving a
+        # gap.
         meta_fields = [
-            ("Plant",              site.SITE_NAME),
-            ("Location",           site.SITE_LOCATION),
-            ("Equipment Group",    "Inverter"),
-            ("Equipment",          table),
-            ("From",               _fmt_dt(req.from_datetime)),
-            ("To",                 _fmt_dt(req.to_datetime)),
-            ("Interval",           interval_label),
-            ("Aggregation",        agg_label),
-            ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
-            ("Records",            f"{len(rows):,}"),
+            ("Equipment Group", "Inverter"),
+            ("Equipment",       table),
+            ("From",            _fmt_dt(req.from_datetime)),
+            ("To",              _fmt_dt(req.to_datetime)),
+            ("Interval",        interval_label),
+            ("Aggregation",     agg_label),
+            ("Generated",       generated_at.strftime("%d/%m/%Y %H:%M:%S")),
         ]
-        if quality:
-            meta_fields += [
-                ("Source Records",      f"{quality['source_records']:,}"),
-                ("Unique Measurements", f"{quality['unique_records']:,}"),
-                ("Duplicates Removed",  f"{quality['duplicate_records']:,} "
-                                        f"({quality['duplicate_pct']:.4f}%)"),
-                ("Conflicts Flagged",   f"{quality['conflicting_groups']:,}"),
-            ]
 
         message = (INVERTER_NO_RECORDS if is_selected else INVERTER_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))

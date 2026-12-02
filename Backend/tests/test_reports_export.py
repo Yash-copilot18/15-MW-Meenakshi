@@ -272,6 +272,40 @@ def test_live():
         check("unknown identifier produced no rows",
               sum(s["records"] for s in breport["sheets"]), 0)
 
+        # The metadata band: exactly seven fields, in order, and none of the ones
+        # that were removed — checked in the WORKBOOK's own cells, because the
+        # point of this assertion is what Excel shows, not what the list says.
+        try:
+            from openpyxl import load_workbook as _lw0
+            import io as _io0
+            mwb = _lw0(_io0.BytesIO(idata))
+            want = ["Equipment Group", "Equipment", "From", "To", "Interval",
+                    "Aggregation", "Generated"]
+            gone = {"Plant", "Location", "Records", "Source Records",
+                    "Unique Measurements", "Duplicates Removed", "Conflicts Flagged"}
+            for sheet_name, table_name in site.INVERTER_SHEETS:
+                ms = mwb[sheet_name]
+                hdr = int(ms.freeze_panes[1:]) - 1
+                pairs = [(ms.cell(r, 1).value, ms.cell(r, 2).value)
+                         for r in range(2, hdr)
+                         if ms.cell(r, 1).value not in (None, "")
+                         and ms.cell(r, 2).value not in (None, "")]
+                check(f"{sheet_name}: seven metadata fields in order",
+                      [str(k) for k, _ in pairs], want)
+                check(f"{sheet_name}: names its own equipment",
+                      dict(pairs).get("Equipment"), table_name)
+                stray = sorted({str(ms.cell(r, c).value).strip()
+                                for r in range(1, hdr + 1)
+                                for c in range(1, (ms.max_column or 1) + 1)
+                                if isinstance(ms.cell(r, c).value, str)
+                                and ms.cell(r, c).value.strip() in gone})
+                check(f"{sheet_name}: removed fields absent", stray, [])
+            check("the plant title is still at A1",
+                  mwb["ICR1_Inverter_1"].cell(1, 1).value,
+                  f"{site.SITE_NAME} - Solar Monitoring")
+        except ImportError:
+            skip("metadata band", "openpyxl not installed")
+
         # Read the inverter workbook back.
         try:
             from openpyxl import load_workbook as _lw
