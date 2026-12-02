@@ -618,3 +618,176 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
     if progress:
         progress(100, "Workbook ready.")
     return data, filename, report
+
+
+# ── The MFM report: one worksheet per energy meter ──────────────────────────
+#
+# Seven worksheets, one per meter, named by its own table. MFM only: no
+# Inverter, SMB or IDT sheet appears, because an MFM export is an MFM report.
+#
+# A fourth LAYOUT, not a fourth implementation — rows from `_fetch_one`, sheets
+# from `report_excel`, columns named by `units`, duplicates measured by
+# `data_quality`, exactly as the other three.
+#
+# The meters do not all carry the same columns: the export-energy counters are
+# on the four incomer/outgoing meters and absent from the three ACDB ones. Each
+# worksheet therefore shows that meter's own columns, which is the honest shape
+# for a per-meter sheet - no column that the meter does not measure.
+
+MFM_NOT_SELECTED = "No data available \u2014 {sheet} was not selected for this report."
+MFM_NO_RECORDS   = ("No data available \u2014 {sheet} returned no records for "
+                    "{frm} to {to}.")
+
+
+def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
+    """One workbook, one worksheet per energy meter. Returns (bytes, filename, report)."""
+    import io
+
+    t0 = time.perf_counter()
+    from_dt  = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    to_dt    = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
+    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
+    interval_label = intervals.interval_label(req.interval)
+    agg_label      = intervals.agg_label(req.interval, req.agg_function)
+    generated_at   = datetime.now()
+
+    registry   = EQUIPMENT_REGISTRY.get("MFM") or {}
+    all_sheets = site.mfm_sheets(list(registry.get("tables") or []))
+    known      = {tbl for _, tbl in all_sheets}
+
+    # Each meter's OWN columns, so an empty sheet's header can show what that
+    # meter measures rather than the registry's union. The union would promise
+    # the export-energy counters on the three ACDB meters, which do not have
+    # them — a header for a column the meter cannot report. Read from the warm
+    # schema cache, so this is a dictionary lookup, not a query.
+    own_columns: Dict[str, set] = {}
+    _db = SessionLocal()
+    try:
+        from app.services import schema_cache
+        for _, table in all_sheets:
+            own_columns[table] = set(schema_cache.get_data_columns(_db, table) or {})
+    except Exception as exc:                                      # noqa: BLE001
+        logger.warning("MFM column lookup failed, falling back to the registry: %s", exc)
+    finally:
+        _db.close()
+
+    asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+    selected = [e for e in asked if e in known]
+    unknown  = [e for e in asked if e not in known]
+
+    if progress:
+        progress(2, f"Reading {len(selected)} meter(s)…")
+
+    fetched: Dict[str, dict] = {}
+    if selected:
+        with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(selected))) as pool:
+            futures = {
+                pool.submit(_fetch_one, "MFM", table, list(req.tags or []),
+                            from_dt, to_dt, interval, agg, SHEET_ROW_BUDGET): table
+                for table in selected
+            }
+            done = 0
+            for fut in as_completed(futures):
+                table = futures[fut]
+                fetched[table] = fut.result()
+                done += 1
+                if progress:
+                    progress(2 + int(done / len(selected) * 70), f"Read {done}/{len(selected)}")
+
+    buf = io.BytesIO()
+    wb  = xlsxwriter.Workbook(buf, {"constant_memory": True, "in_memory": True})
+    fmt = report_excel.make_formats(wb)
+    used: set = set()
+
+    report = {
+        "layout": "mfm",
+        "sheets": [], "errors": [], "truncated": [],
+        "unknown_equipment": unknown,
+        "generated_at": generated_at.isoformat(timespec="seconds"),
+    }
+    if unknown:
+        report["errors"].append({
+            "sheet": "", "equipment": ", ".join(unknown),
+            "error": ("Not one of this plant's energy meter tables; left out of the "
+                      "workbook rather than mapped onto another meter."),
+        })
+
+    all_quality: List[dict] = []
+    registry_tags = set(registry.get("tags") or {})
+
+    for idx, (sheet_name, table) in enumerate(all_sheets):
+        is_selected = table in selected
+        got     = fetched.get(table) or {}
+        result  = got.get("result") or {}
+        quality = got.get("quality")
+        rows    = list(result.get("rows", []))
+        truncated = False
+        if len(rows) > SHEET_ROW_BUDGET:
+            rows = rows[:SHEET_ROW_BUDGET]
+            truncated = True
+            report["truncated"].append(sheet_name)
+
+        if got.get("error"):
+            report["errors"].append({"sheet": sheet_name, "equipment": table,
+                                     "error": got["error"]})
+
+        columns = ["timestamp", "_equipment"]
+        for col in (result.get("columns") or []):
+            if col != "timestamp" and col not in columns:
+                columns.append(col)
+        if len(columns) == 2:
+            # Narrowed to this meter's own columns — never the union.
+            available = own_columns.get(table) or registry_tags
+            columns += [t for t in (req.tags or []) if t in available]
+        rows = [{"_equipment": table, **r} for r in rows]
+
+        if quality:
+            all_quality.append(quality)
+
+        meta_fields = [
+            ("Plant",              site.SITE_NAME),
+            ("Location",           site.SITE_LOCATION),
+            ("Equipment Category", "MFM"),
+            ("Equipment",          table),
+            ("From",               _fmt_dt(req.from_datetime)),
+            ("To",                 _fmt_dt(req.to_datetime)),
+            ("Interval",           interval_label),
+            ("Aggregation",        agg_label),
+            ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
+        ]
+
+        message = (MFM_NO_RECORDS if is_selected else MFM_NOT_SELECTED).format(
+            sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
+
+        report_excel.write_report_sheet(
+            wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
+            {"subtitle": f"{sheet_name} — Energy Meter Data Report",
+             "meta_fields": meta_fields},
+            columns, rows, units.header_of, nodata_message=message,
+        )
+        report["sheets"].append({
+            "name": sheet_name, "equipment": table, "selected": is_selected,
+            "records": len(rows), "truncated": truncated,
+            "columns": [c for c in columns if c != "timestamp"],
+            "quality": quality,
+        })
+        if progress:
+            progress(74 + int((idx + 1) / max(len(all_sheets), 1) * 24),
+                     f"Wrote {sheet_name} ({len(rows):,} records)")
+
+    wb.close()
+    data = buf.getvalue()
+
+    report["quality"] = data_quality.combine(all_quality) if all_quality else None
+    report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
+    filename = f"Meenakshi_MFM_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+
+    logger.info("MFM workbook | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
+                len(report["sheets"]),
+                sum(1 for s in report["sheets"] if s["records"]),
+                sum(s["records"] for s in report["sheets"]),
+                len(data), (time.perf_counter() - t0) * 1000)
+    if progress:
+        progress(100, "Workbook ready.")
+    return data, filename, report

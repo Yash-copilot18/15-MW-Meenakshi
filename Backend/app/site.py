@@ -121,6 +121,34 @@ def smb_sheet_name(table: str) -> str:
     return f"{m.group(1).upper()}_INV{int(m.group(2))}_SMB{int(m.group(3))}"
 
 
+# ── Energy meter (MFM) report sheet names ────────────────────────────────────
+# One worksheet per meter, named by its own table: the names are already short,
+# unique and exactly what the equipment picker shows, so inventing a label would
+# only put a second name on the same thing.
+#
+# Checked against ACE15MW on 2026-12-02: seven tables match '%MFM%' and there is
+# no eighth meter hiding under another name - the only other non-inverter,
+# non-combiner tables are the switchgear beside them (4 VCB, 4 relays, 4
+# annunciators), the two transformers, the weather station, DGR, FTP and
+# DASHBORAD_TREND. Longest name is 17 characters, inside Excel's 31.
+#
+# Ordered by control room, so ICR1's meters come before ICR2's and the plant's
+# own 1.5 MW ACDB meter leads.
+_MFM_ORDER = ["1_5MW_ACDB_MFM", "ICR1_ACDB_MFM", "ICR1_INCOMER1_MFM",
+              "ICR1_INCOMER2_MFM", "ICR1_OG_MFM", "ICR2_ACDB_MFM", "ICR2_ICOG_MFM"]
+
+
+def mfm_sheets(tables: List[str]) -> List[tuple]:
+    """[(worksheet name, table)] for every energy meter, in plant order.
+
+    Meters named above keep that order; any the schema gains later are appended
+    in natural order rather than dropped.
+    """
+    known = [t for t in _MFM_ORDER if t in (tables or [])]
+    extra = sorted((t for t in (tables or []) if t not in _MFM_ORDER), key=_natural)
+    return [(t, t) for t in known + extra]
+
+
 def smb_sheets(tables: List[str]) -> List[tuple]:
     """[(worksheet name, table)] for every SMB table, in equipment order.
 

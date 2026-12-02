@@ -713,6 +713,10 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
         _require_known(set(EQUIPMENT_REGISTRY["SMB"].get("tables") or []),
                        "combiner boxes")
         data, filename, report = workbook_layouts.build_smbs(req)
+    elif eq_type == "MFM":
+        _require_known(set(EQUIPMENT_REGISTRY["MFM"].get("tables") or []),
+                       "energy meters")
+        data, filename, report = workbook_layouts.build_mfms(req)
     else:
         data, filename, report = workbook_layouts.build(req, bool(req.include_all_types))
 

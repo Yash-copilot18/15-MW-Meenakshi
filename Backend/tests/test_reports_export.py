@@ -352,6 +352,34 @@ def test_live():
               all(isinstance(v, (int, float)) for v in has_counter) and bool(has_counter),
               True)
 
+        # ── The MFM report: one worksheet per meter, MFM only ─────────────────
+        msheets = site.mfm_sheets(mfm)
+        check("one worksheet per meter", len(msheets), len(mfm))
+        check("sheet names are the meter tables",
+              [n for n, _ in msheets], [t for _, t in msheets])
+        check("inside Excel's 31-char limit",
+              max(len(n) for n, _ in msheets) <= 31, True)
+        mreq2 = ReportDataRequest(
+            equipment_type="MFM", equipment_id=has[0], equipment_ids=has,
+            tags=all_tags, from_datetime="2026-11-13T10:00:00",
+            to_datetime="2026-11-13T12:00:00", interval="hourly",
+            agg_function="avg", page=1, page_size=10000)
+        mdata, mfilename, mreport = w4.build_mfms(mreq2)
+        check("mfm filename", mfilename.startswith("Meenakshi_MFM_Report_")
+              and mfilename.endswith(".xlsx"), True)
+        check("the workbook is MFM only — no category sheets",
+              {"Inverter", "SMB", "IDT"} & {x["name"] for x in mreport["sheets"]}, set())
+        check("every meter has a worksheet", len(mreport["sheets"]), len(mfm))
+        check("the meters not selected carry no rows",
+              sum(x["records"] for x in mreport["sheets"] if not x["selected"]), 0)
+        # A per-meter sheet shows that meter's own columns: the counters appear on
+        # the meters that have them and are simply not columns on the others.
+        by_meter = {x["equipment"]: x for x in mreport["sheets"]}
+        check("the counters are columns on the meters that measure them",
+              all("TOTAL_EXPORT_ENERGY" in by_meter[t]["columns"] for t in has), True)
+        check("and are not columns on the meters that do not",
+              any("TOTAL_EXPORT_ENERGY" in by_meter[t]["columns"] for t in lacks), False)
+
         # ── Intervals ─────────────────────────────────────────────────────────
         from app.services import intervals as iv
         from app.repositories.reports_repository import ReportsRepository
