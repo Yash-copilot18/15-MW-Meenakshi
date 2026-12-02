@@ -933,6 +933,11 @@ export default function Reports() {
   // EVERY report/equipment type: a range of one month or less offers 1m/5m/15m/
   // 30m/Hourly, a longer range offers only 30m/Hourly. Recomputed on every From/To
   // change, so the list is always in step with the dates.
+  // How many tags are not on every selected equipment — shown in the MFM note,
+  // where there is no picker to carry the per-tag N/M badge.
+  const partialTagCount = useMemo(
+    () => tagList.filter(t => t.available === false).length, [tagList])
+
   const availableIntervals = useMemo(
     () => intervalsForRange(fromDate, toDate), [fromDate, toDate])
 
@@ -1502,11 +1507,35 @@ export default function Reports() {
 
       {/* Tag Selection — interactive. Every available tag is auto-selected when the
           equipment changes, so the panel opens fully selected; Select All / Clear All,
-          search and per-tag toggling let the user refine it. */}
+          search and per-tag toggling let the user refine it.
+
+          MFM is the exception: it reports every measurement, with no column to
+          choose between. The picker is not shown and all of its tags are used, so
+          the meter readings appear on Load Data without anyone picking columns
+          first. Nothing else changes — the same tags are sent, and the three
+          counters only some meters carry are still reported per meter as skipped. */}
       <div className="card mb-3">
         {loadingTags ? (
           <div className="flex items-center gap-2 py-6 text-ge-text3 text-[12px]">
             <Spinner size={14} /> Loading tags from database...
+          </div>
+        ) : tagList.length > 0 && eqType === 'MFM' ? (
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[10px] font-semibold text-ge-text3 uppercase tracking-widest">
+                Measurements
+              </div>
+              <div className="text-[12px] text-ge-text2 mt-1">
+                All {tagList.length} meter measurements are included.
+                {partialTagCount > 0 && (
+                  <span className="text-ge-text3">
+                    {' '}{partialTagCount} of them {partialTagCount > 1 ? 'are' : 'is'} not on
+                    every selected meter and will read as unavailable there.
+                  </span>
+                )}
+              </div>
+            </div>
+            <span className="status-pill pill-blue flex-shrink-0">{selected.size} tags</span>
           </div>
         ) : tagList.length > 0 ? (
           <DynamicTagSelector tags={tagList} selected={selected} setSelected={setSelected} />
