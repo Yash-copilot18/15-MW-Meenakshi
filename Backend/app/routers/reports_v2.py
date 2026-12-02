@@ -18,6 +18,7 @@ from datetime import datetime
 
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 
+from app import site
 from app.services import dedup, schema_cache, units
 from app.services import report_store, workbook_four_sheet
 from app.database.session import get_db
@@ -458,6 +459,8 @@ def get_merged_page(req: ReportDataRequest):
 @router.post("/export/csv")
 def export_csv(req: ReportDataRequest, db: Session = Depends(get_db)):
     t0 = time.perf_counter()
+    if not (req.tags or []):
+        raise HTTPException(400, detail="Select at least one measurement tag.")
     req.page      = 1
     req.page_size = 10000
 
@@ -489,6 +492,12 @@ def export_csv(req: ReportDataRequest, db: Session = Depends(get_db)):
             "csv")
         saved_path = report_store.save(report_store.CSV_DIR, stored, csv_bytes)
         saved_name = os.path.basename(saved_path)
+        report_store.record(saved_name, {
+            "category": req.equipment_type or "",
+            "period":   f"{fmt_ts(req.from_datetime)} to {fmt_ts(req.to_datetime)}",
+            "rows":     len(rows),
+            "sheets":   [],
+        })
     except report_store.ReportStorageError as exc:
         store_error = str(exc)
         logger.error("CSV export could not be stored: %s", exc)
@@ -633,48 +642,112 @@ def export_download(job_id: str):
 
 
 # ── Four-sheet workbook (built, stored, then downloaded) ──────────────────────
-@router.post("/export/workbook", summary="One workbook, four sheets: Inverter, SMB, MFM, IDT")
+@router.post("/export/workbook", summary="One workbook, four worksheets")
 def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
-    """Build the four-sheet workbook, store it under reports/excel/, and describe it.
+    """Build the workbook, store it in the project's reports folder, describe it.
 
-    This returns JSON, not the file. The workbook is written to the backend
-    filesystem first and the response carries its name and a download URL, so the
-    same bytes can be fetched again later - including after a restart - instead of
-    existing only in the browser's memory.
+    Two layouts, chosen by the equipment type:
+
+      · Inverter  -> one worksheet per inverter: ICR1_Inverter_1, ICR1_Inverter_2,
+                     ICR2_Inverter_1, ICR2_Inverter_2.
+      · otherwise -> one worksheet per equipment category: Inverter, SMB, MFM, IDT.
+
+    Either way it is exactly four worksheets, and the selection decides which of
+    them carry rows rather than which exist.
+
+    This returns JSON, not the file. The workbook is written to disk FIRST and the
+    response carries its absolute path, its name and a download URL, so the
+    frontend only reports success for a file that exists - and the same bytes can
+    be fetched again later, including after a restart.
     """
     t0 = time.perf_counter()
-    data, filename, report = workbook_four_sheet.build(req, bool(req.include_all_types))
+    if not (req.tags or []):
+        raise HTTPException(400, detail="Select at least one measurement tag.")
+
+    # An equipment type the registry does not know would otherwise produce a
+    # workbook of four empty worksheets and report it as a success.
+    eq_type = (req.equipment_type or "").strip()
+    from app.repositories.reports_repository import EQUIPMENT_REGISTRY
+    if eq_type not in EQUIPMENT_REGISTRY:
+        raise HTTPException(
+            400, detail=f"Unknown equipment type: {eq_type!r}. "
+                        f"Available: {', '.join(sorted(EQUIPMENT_REGISTRY))}.")
+
+    inverter_layout = eq_type == "Inverter"
+    if inverter_layout:
+        # Every identifier unrecognised means nothing could be reported. Saving an
+        # empty workbook and calling it done would be a false success; the caller
+        # is told which identifiers were not recognised instead.
+        known = {tbl for _, tbl in site.INVERTER_SHEETS}
+        asked = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+        if asked and not any(e in known for e in asked):
+            raise HTTPException(
+                400,
+                detail=(f"None of the selected equipment is one of this plant's four "
+                        f"inverters ({', '.join(sorted(known))}). Requested: "
+                        f"{', '.join(asked)}."))
+        data, filename, report = workbook_four_sheet.build_inverters(req)
+    else:
+        data, filename, report = workbook_four_sheet.build(req, bool(req.include_all_types))
 
     try:
         path = report_store.save(report_store.EXCEL_DIR, filename, data)
     except report_store.ReportStorageError as exc:
         # The workbook built but could not be kept. That is a real failure for a
-        # feature whose point is durable storage, so it is reported as one.
+        # feature whose point is durable storage, so it is reported as one, and
+        # the caller must not show a success message.
         logger.error("Workbook could not be stored: %s", exc)
         raise HTTPException(507, detail=str(exc)) from exc
 
+    # Only claim success for a file that is actually on disk with the right size.
+    try:
+        written = os.path.getsize(path)
+    except OSError as exc:
+        raise HTTPException(507, detail=f"Workbook vanished after writing: {exc}") from exc
+    if written != len(data):
+        raise HTTPException(
+            507, detail=f"Workbook was written short: {written} of {len(data)} bytes at {path}")
+
     stored_name = os.path.basename(path)
-    logger.info("Workbook export | %s | %d bytes | stored %s | %.0f ms",
-                "all four types" if req.include_all_types else req.equipment_type,
+    period = f"{fmt_ts(req.from_datetime)} to {fmt_ts(req.to_datetime)}"
+    report_store.record(stored_name, {
+        "category": "Inverter" if inverter_layout else (req.equipment_type or ""),
+        "period":   period,
+        "rows":     sum(s["records"] for s in report["sheets"]),
+        "sheets":   [{"name": s["name"], "records": s["records"]} for s in report["sheets"]],
+    })
+
+    logger.info("Workbook export | layout=%s | %d bytes | stored %s | %.0f ms",
+                "inverter" if inverter_layout else
+                ("all four types" if req.include_all_types else req.equipment_type),
                 len(data), stored_name, (time.perf_counter() - t0) * 1000)
     return {
         "filename":     stored_name,
         "path":         path,
-        "bytes":        len(data),
+        "bytes":        written,
+        "layout":       report.get("layout", "category"),
+        "category":     "Inverter" if inverter_layout else (req.equipment_type or ""),
+        "period":       period,
         "download_url": f"/api/v1/reports-v2/export/file/excel/{stored_name}",
         "sheets":       report["sheets"],
         "quality":      report["quality"],
         "errors":       report["errors"],
         "truncated":    report["truncated"],
         "row_budget_per_sheet": report["row_budget_per_sheet"],
-        "include_all_types":    report["include_all_types"],
+        "include_all_types":    report.get("include_all_types", False),
         "generated_at":         report["generated_at"],
     }
+
+
+# The URL says "excel" or "csv"; the store calls the Excel location ".", because
+# a workbook sits in the reports folder itself. One place translates between them.
+_KINDS = {"excel": report_store.EXCEL_DIR, "csv": report_store.CSV_DIR}
 
 
 @router.get("/export/file/{kind}/{filename}", summary="Download a stored report")
 def export_stored_file(kind: str, filename: str):
     """Stream a previously generated report straight off disk."""
+    kind = _KINDS.get(kind, kind)
     if kind not in (report_store.EXCEL_DIR, report_store.CSV_DIR):
         raise HTTPException(404, detail="Unknown report kind")
     try:
@@ -706,14 +779,20 @@ def export_stored_file(kind: str, filename: str):
 
 
 @router.get("/export/files", summary="Reports already generated and kept on disk")
-def export_files(kind: str = Query(default=report_store.EXCEL_DIR),
+def export_files(kind: str = Query(default="excel"),
                  limit: int = Query(default=50, ge=1, le=500)):
+    kind = _KINDS.get(kind, kind)
     if kind not in (report_store.EXCEL_DIR, report_store.CSV_DIR):
         raise HTTPException(404, detail="Unknown report kind")
     files = report_store.listing(kind, limit)
     for f in files:
         f["download_url"] = f"/api/v1/reports-v2/export/file/{kind}/{f['filename']}"
-    return {"kind": kind, "directory": report_store.subdir(kind), "files": files}
+    return {
+        "kind":      "excel" if kind == report_store.EXCEL_DIR else kind,
+        "directory": report_store.subdir(kind),
+        "count":     len(files),
+        "files":     files,
+    }
 
 
 # ── Summary ───────────────────────────────────────────────────────────────────

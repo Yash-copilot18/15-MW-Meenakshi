@@ -278,3 +278,171 @@ def build(req, include_all_types: bool = False,
     if progress:
         progress(100, "Workbook ready.")
     return data, filename, report
+
+
+# ── The Inverter report: one worksheet per inverter ──────────────────────────
+#
+# A different layout from `build` above, and deliberately so. `build` puts one
+# worksheet per equipment CATEGORY; the Inverter report puts one worksheet per
+# INVERTER, named as the plant's own paperwork names them:
+#
+#     ICR1_Inverter_1 | ICR1_Inverter_2 | ICR2_Inverter_1 | ICR2_Inverter_2
+#
+# Always all four, in that order, whatever was selected. An inverter the report
+# does not cover keeps its worksheet and says why it is empty.
+#
+# It is a second LAYOUT, not a second implementation: the rows still come from
+# `_fetch_one` below, the sheet is still rendered by `report_excel`, the units
+# still come from `units.py` and the duplicate statistics still from
+# `data_quality.py`. Nothing about reading or deduplicating the data is repeated
+# here.
+
+INVERTER_NOT_SELECTED = ("No data available — {sheet} was not selected for this "
+                         "report.")
+INVERTER_NO_RECORDS   = ("No data available — {sheet} returned no records for "
+                         "{frm} to {to}.")
+
+
+def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
+    """One workbook, one worksheet per inverter. Returns (bytes, filename, report)."""
+    import io
+
+    t0 = time.perf_counter()
+    from_dt  = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    to_dt    = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
+    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
+    interval_label = intervals.interval_label(req.interval)
+    agg_label      = intervals.agg_label(req.interval, req.agg_function)
+    generated_at   = datetime.now()
+
+    known    = {tbl for _, tbl in site.INVERTER_SHEETS}
+    # Only the identifiers the user actually chose, and only ones that are real
+    # inverter tables — an unknown identifier is reported, never silently mapped
+    # onto some other device.
+    asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+    selected = [e for e in asked if e in known]
+    unknown  = [e for e in asked if e not in known]
+
+    if progress:
+        progress(2, f"Reading {len(selected)} inverter(s)…")
+
+    fetched: Dict[str, dict] = {}
+    if selected:
+        with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(selected))) as pool:
+            futures = {
+                pool.submit(_fetch_one, "Inverter", table, list(req.tags or []),
+                            from_dt, to_dt, interval, agg, SHEET_ROW_BUDGET): table
+                for table in selected
+            }
+            done = 0
+            for fut in as_completed(futures):
+                table = futures[fut]
+                fetched[table] = fut.result()
+                done += 1
+                if progress:
+                    progress(2 + int(done / len(selected) * 70), f"Read {done}/{len(selected)}")
+
+    buf = io.BytesIO()
+    wb  = xlsxwriter.Workbook(buf, {"constant_memory": True, "in_memory": True})
+    fmt = report_excel.make_formats(wb)
+    used: set = set()
+
+    report = {
+        "layout": "inverter",
+        "sheets": [], "errors": [], "truncated": [],
+        "unknown_equipment": unknown,
+        "generated_at": generated_at.isoformat(timespec="seconds"),
+    }
+    if unknown:
+        report["errors"].append({
+            "sheet": "", "equipment": ", ".join(unknown),
+            "error": ("Not one of this plant's four inverter tables; left out of "
+                      "the workbook rather than mapped onto another device."),
+        })
+
+    all_quality: List[dict] = []
+
+    for idx, (sheet_name, table) in enumerate(site.INVERTER_SHEETS):
+        is_selected = table in selected
+        got     = fetched.get(table) or {}
+        result  = got.get("result") or {}
+        quality = got.get("quality")
+        rows    = list(result.get("rows", []))
+        truncated = False
+        if len(rows) > SHEET_ROW_BUDGET:
+            rows = rows[:SHEET_ROW_BUDGET]
+            truncated = True
+            report["truncated"].append(sheet_name)
+
+        if got.get("error"):
+            report["errors"].append({"sheet": sheet_name, "equipment": table,
+                                     "error": got["error"]})
+
+        # One worksheet, one inverter — so the equipment is named in the metadata
+        # and does not need a column of its own.
+        #
+        # A worksheet with no rows still carries the header row for the tags that
+        # were asked for, rather than a lone Timestamp column: the reader can then
+        # see what the report covered. The tags are narrowed to columns this
+        # inverter's table actually has, from the registry the schema built, so no
+        # column is shown that does not exist.
+        columns = [c for c in (result.get("columns") or [])]
+        if not columns:
+            real = set((EQUIPMENT_REGISTRY.get("Inverter") or {}).get("tags") or {})
+            columns = ["timestamp"] + [t for t in (req.tags or []) if t in real]
+        if quality:
+            all_quality.append(quality)
+
+        meta_fields = [
+            ("Plant",              site.SITE_NAME),
+            ("Location",           site.SITE_LOCATION),
+            ("Equipment Group",    "Inverter"),
+            ("Equipment",          table),
+            ("From",               _fmt_dt(req.from_datetime)),
+            ("To",                 _fmt_dt(req.to_datetime)),
+            ("Interval",           interval_label),
+            ("Aggregation",        agg_label),
+            ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
+            ("Records",            f"{len(rows):,}"),
+        ]
+        if quality:
+            meta_fields += [
+                ("Source Records",      f"{quality['source_records']:,}"),
+                ("Unique Measurements", f"{quality['unique_records']:,}"),
+                ("Duplicates Removed",  f"{quality['duplicate_records']:,} "
+                                        f"({quality['duplicate_pct']:.4f}%)"),
+                ("Conflicts Flagged",   f"{quality['conflicting_groups']:,}"),
+            ]
+
+        message = (INVERTER_NO_RECORDS if is_selected else INVERTER_NOT_SELECTED).format(
+            sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
+
+        report_excel.write_report_sheet(
+            wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
+            {"subtitle": f"{sheet_name} — Inverter Data Report", "meta_fields": meta_fields},
+            columns, rows, units.header_of, nodata_message=message,
+        )
+        report["sheets"].append({
+            "name": sheet_name, "equipment": table, "selected": is_selected,
+            "records": len(rows), "truncated": truncated,
+            "columns": [c for c in columns if c != "timestamp"],
+            "quality": quality,
+        })
+        if progress:
+            progress(74 + int((idx + 1) / len(site.INVERTER_SHEETS) * 24),
+                     f"Wrote {sheet_name} ({len(rows):,} records)")
+
+    wb.close()
+    data = buf.getvalue()
+
+    report["quality"] = data_quality.combine(all_quality) if all_quality else None
+    report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
+    filename = f"Meenakshi_Inverter_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+
+    logger.info("Inverter workbook | sheets=%s | %d bytes | %.0f ms",
+                {s["name"]: s["records"] for s in report["sheets"]},
+                len(data), (time.perf_counter() - t0) * 1000)
+    if progress:
+        progress(100, "Workbook ready.")
+    return data, filename, report

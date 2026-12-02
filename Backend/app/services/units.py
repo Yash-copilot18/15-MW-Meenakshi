@@ -144,7 +144,23 @@ def unit_of(tag: str) -> str:
 ACRONYMS = frozenset({
     "AC", "DC", "IGBT", "IDT", "SPD", "SMB", "MFM", "HV", "LV", "OTI", "WTI",
     "R", "Y", "B", "RY", "YB", "BR", "PF", "KWH", "MWH", "ICR", "OG", "ACDB",
+    "VCB", "EMR", "GHI", "GTI", "UV", "OV", "OC", "EF", "WMS", "IC", "FTP",
 })
+
+# The historian misspells some words. They are corrected for display only — the
+# column is still selected, queried and exported under its real name. Without
+# this the report table said "Ambient Temperature" (the tag picker corrected it)
+# while the Excel and CSV headers said "Ambient Tempreture", so the same column
+# had two names depending on where you read it.
+SPELLING = {
+    "TEMPRETURE":  "Temperature",
+    "APPARANT":    "Apparent",
+    "AVALABILITY": "Availability",
+    "PRESURE":     "Pressure",
+    "CUMMULATIVE": "Cumulative",
+    "IRRADITION":  "Irradiation",
+    "REALY":       "Relay",
+}
 
 
 def label_of(tag: str) -> str:
@@ -169,8 +185,15 @@ def label_of(tag: str) -> str:
         for part in parts:
             if not part:
                 continue
-            words.append(part if part.upper() in ACRONYMS and not part.isdigit()
-                         else (part if part.isdigit() else part.capitalize()))
+            up = part.upper()
+            if part.isdigit():
+                words.append(part)
+            elif up in SPELLING:
+                words.append(SPELLING[up])
+            elif up in ACRONYMS:
+                words.append(part)
+            else:
+                words.append(part.capitalize())
     return " ".join(words)
 
 

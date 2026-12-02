@@ -6,8 +6,13 @@ Every workbook and CSV the Reports module produces is written under one root and
 kept there, so a report survives a backend restart and can be downloaded again
 later:
 
-    <root>/excel/Meenakshi_Report_2026-12-01_16-45-30.xlsx
-    <root>/csv/Meenakshi_Report_2026-12-01_16-45-30.csv
+    <root>/Meenakshi_Inverter_Report_2026-12-02_10-15-00.xlsx
+    <root>/csv/Meenakshi_Inverter_Report_2026-12-02_10-15-00.csv
+
+Workbooks sit directly in the reports folder, so opening the project in File
+Explorer shows them without a further click. CSVs keep their own subfolder.
+`LEGACY_EXCEL_DIR` is still searched when listing and downloading, so workbooks
+written before that layout are not orphaned.
 
 The root is `REPORT_STORAGE_DIR` when set, otherwise `<repo>/reports`. It is
 never a temp directory: a temp path would be cleared by the OS, which is exactly
@@ -19,16 +24,30 @@ that name is somehow taken (two exports inside the same second), appends `_2`,
 threads racing on the same name cannot both win.
 """
 
+import json
 import os
 import re
 import logging
+import threading
 from datetime import datetime
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
-EXCEL_DIR = "excel"
+# The "kind" of a stored report, as the API names it. EXCEL_DIR is "." because a
+# workbook sits in the reports folder itself; CSVs go one level down.
+EXCEL_DIR = "."
 CSV_DIR   = "csv"
+
+# Where workbooks used to go. Read, never written: a report generated before the
+# layout changed must still appear in the listing and still download.
+LEGACY_EXCEL_DIR = "excel"
+
+# Sidecar index: what a filename alone cannot say - the equipment category, the
+# reporting period and the row count. Written when a report is generated, read
+# when the listing is built. A file with no entry is still listed, from the
+# filesystem, with those fields left empty; nothing is invented for it.
+INDEX_FILE = "report_index.json"
 
 # <repo>/Backend/app/services/report_store.py -> <repo>
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -37,6 +56,8 @@ _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..",
 # way in (when a name is built) and on the way out (when one is requested for
 # download), so a crafted filename cannot walk out of the store.
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$")
+
+_INDEX_LOCK = threading.Lock()
 
 
 class ReportStorageError(RuntimeError):
@@ -50,10 +71,10 @@ def root() -> str:
 
 
 def subdir(kind: str) -> str:
-    """Absolute path of the excel/ or csv/ directory, created if missing."""
-    if kind not in (EXCEL_DIR, CSV_DIR):
+    """Absolute path of the directory a kind is stored in, created if missing."""
+    if kind not in (EXCEL_DIR, CSV_DIR, LEGACY_EXCEL_DIR):
         raise ValueError(f"Unknown report kind: {kind!r}")
-    path = os.path.join(root(), kind)
+    path = os.path.abspath(os.path.join(root(), kind))
     try:
         os.makedirs(path, exist_ok=True)
     except OSError as exc:
@@ -144,31 +165,102 @@ def resolve(kind: str, filename: str) -> str:
     if os.path.dirname(path) != os.path.abspath(directory):
         raise FileNotFoundError(f"Invalid report filename: {filename!r}")
     if not os.path.isfile(path):
+        # A workbook written under the previous layout still has to download.
+        if kind == EXCEL_DIR:
+            legacy = os.path.abspath(os.path.join(subdir(LEGACY_EXCEL_DIR), name))
+            if os.path.isfile(legacy):
+                return legacy
         raise FileNotFoundError(f"No stored report named {name}")
     return path
 
 
-def listing(kind: str, limit: int = 100) -> List[dict]:
-    """Stored reports in `kind`, newest first."""
-    directory = subdir(kind)
-    out: List[dict] = []
+_EXTENSIONS = {EXCEL_DIR: (".xlsx",), LEGACY_EXCEL_DIR: (".xlsx",), CSV_DIR: (".csv",)}
+
+
+def index_path() -> str:
+    return os.path.join(root(), INDEX_FILE)
+
+
+def _read_index() -> dict:
     try:
-        names = os.listdir(directory)
-    except OSError as exc:
-        logger.warning("Cannot list %s: %s", directory, exc)
-        return out
-    for name in names:
-        path = os.path.join(directory, name)
-        if not os.path.isfile(path):
-            continue
+        with open(index_path(), "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        # The index is a convenience. If it is unreadable the listing still
+        # works off the filesystem, which is the authority for what exists.
+        logger.warning("Report index unreadable, listing without it: %s", exc)
+        return {}
+
+
+def record(filename: str, meta: dict) -> None:
+    """Note what a generated report covers, for the listing to show later."""
+    with _INDEX_LOCK:
+        data = _read_index()
+        data[filename] = meta
+        path = index_path()
+        tmp = f"{path}.{os.getpid()}.tmp"
         try:
-            st = os.stat(path)
-        except OSError:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, ensure_ascii=False)
+            os.replace(tmp, path)
+        except OSError as exc:
+            # Losing the sidecar must not lose the report, which is already on
+            # disk by this point.
+            logger.warning("Could not update the report index: %s", exc)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def listing(kind: str, limit: int = 100) -> List[dict]:
+    """Stored reports of one kind, newest first.
+
+    Excel spans two directories: the reports folder itself and the `excel/`
+    folder earlier reports were written to. Only files with the right extension
+    are listed, so the sidecar index and anything else in the folder is ignored.
+    """
+    directories = ([subdir(EXCEL_DIR), subdir(LEGACY_EXCEL_DIR)]
+                   if kind == EXCEL_DIR else [subdir(kind)])
+    wanted = _EXTENSIONS.get(kind, ())
+    index = _read_index()
+    seen: set = set()
+    out: List[dict] = []
+
+    for directory in directories:
+        try:
+            names = os.listdir(directory)
+        except OSError as exc:
+            logger.warning("Cannot list %s: %s", directory, exc)
             continue
-        out.append({
-            "filename":   name,
-            "bytes":      st.st_size,
-            "created_at": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
-        })
+        for name in names:
+            if name in seen or not name.lower().endswith(wanted):
+                continue
+            path = os.path.join(directory, name)
+            if not os.path.isfile(path):
+                continue
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            seen.add(name)
+            row = {
+                "filename":   name,
+                "bytes":      st.st_size,
+                "created_at": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+                "directory":  directory,
+                # Left empty for a report generated before the index existed —
+                # the listing says it is unknown rather than guessing.
+                "category":   "",
+                "period":     "",
+                "rows":       None,
+                "sheets":     [],
+            }
+            row.update({k: v for k, v in (index.get(name) or {}).items() if k in row})
+            out.append(row)
+
     out.sort(key=lambda r: r["created_at"], reverse=True)
     return out[:limit]

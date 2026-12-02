@@ -23,6 +23,7 @@ import {
   exportReportWorkbook,
   exportReportCSVStored,
   storedReportUrl,
+  listStoredReports,
   createSavedReport,
   fetchSavedReportCapacity,
   fetchDataRange,
@@ -751,6 +752,12 @@ export default function Reports() {
   // rows and the other three say they were not part of the report. On: all four
   // worksheets are filled from their own tables.
   const [includeAllTypes, setIncludeAllTypes] = useState(false)
+  // Reports already on the backend's disk. Read from the reports folder itself,
+  // so this list is the files that exist — never a remembered or invented row.
+  const [storedReports, setStoredReports] = useState(null)   // null = not loaded yet
+  const [storedDir,     setStoredDir]     = useState('')
+  const [storedKind,    setStoredKind]    = useState('excel')
+  const [storedBusy,    setStoredBusy]    = useState(false)
   const [loadJob,       setLoadJob]       = useState(null)  // { pct, message, status }
   const esRef     = useRef(null)
   const loadEsRef = useRef(null)
@@ -776,6 +783,25 @@ export default function Reports() {
   const refreshSavedCap = useCallback(
     () => fetchSavedReportCapacity().then(setSavedCap).catch(() => {}), [])
   useEffect(() => { refreshSavedCap() }, [refreshSavedCap])
+
+  // ── Previously generated reports ────────────────────────────────────────────
+  const refreshStored = useCallback(async (kind = storedKind) => {
+    setStoredBusy(true)
+    try {
+      const d = await listStoredReports(kind, 50)
+      setStoredReports(d.files || [])
+      setStoredDir(d.directory || '')
+    } catch (e) {
+      // An unreachable listing is said out loud; an empty array would read as
+      // "no reports", which is a different claim.
+      setStoredReports(null)
+      showToast(`Could not list generated reports: ${e.message}`, 'error')
+    } finally {
+      setStoredBusy(false)
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedKind])
+  useEffect(() => { refreshStored(storedKind) }, [storedKind, refreshStored])
   const savedFull = !!savedCap?.limit_reached
   const [restoreToken, setRestoreToken] = useState(0)
   const restoreRef   = useRef(null)
@@ -1280,7 +1306,10 @@ export default function Reports() {
       if (!(blob instanceof Blob) || blob.size === 0) throw new Error('Empty file received from server')
       const localName = filename || `${trackerDisplayName(primaryEqId)}_Report_${todayDMY()}.csv`
       saveBlob(blob, localName)
-      if (path) { setSavedLocation(path); setSavedFile({ kind: 'csv', filename }) }
+      if (path) {
+        setSavedLocation(path); setSavedFile({ kind: 'csv', filename })
+        setStoredKind('csv'); refreshStored('csv')
+      }
       // A copy that could not be stored is said out loud — the download still worked,
       // but the promise of a durable file did not.
       showToast(error ? `CSV downloaded — not stored: ${error}` : 'CSV downloaded', error ? 'error' : 'success')
@@ -1315,6 +1344,7 @@ export default function Reports() {
 
       setSavedLocation(info.path)
       setSavedFile({ kind: 'excel', filename: info.filename })
+      setStoredKind('excel'); refreshStored('excel')
 
       const filled = (info.sheets || []).filter(sh => sh.records > 0)
       const counts = filled.map(sh => `${sh.name} ${sh.records.toLocaleString()}`).join(' · ')
@@ -1609,17 +1639,28 @@ export default function Reports() {
 
           <ExportBtn onClick={handleExportExcel} icon="📗" label="Excel" />
 
-          {/* Excel export scope. The workbook always has the same four worksheets —
-              Inverter, SMB, MFM, IDT. This decides how many of them carry rows. */}
-          <label className="flex items-center gap-1.5 text-[11px] text-ge-text2 cursor-pointer select-none"
-            title={includeAllTypes
-              ? 'All four worksheets are filled from their own tables'
-              : `Only the ${eqType || 'selected'} worksheet carries rows; the other three say they were not part of the report`}>
-            <input type="checkbox" className="accent-ge-accent"
-              checked={includeAllTypes}
-              onChange={e => setIncludeAllTypes(e.target.checked)} />
-            All four equipment types
-          </label>
+          {/* Excel export scope.
+              · Inverter  → the workbook is one worksheet per inverter
+                            (ICR1_Inverter_1 … ICR2_Inverter_2), so there is no
+                            scope to choose and the checkbox does not apply.
+              · any other → one worksheet per equipment category, and this decides
+                            how many of the four carry rows. */}
+          {eqType === 'Inverter' ? (
+            <span className="text-[11px] text-ge-text3"
+              title="ICR1_Inverter_1 · ICR1_Inverter_2 · ICR2_Inverter_1 · ICR2_Inverter_2">
+              Workbook: one sheet per inverter
+            </span>
+          ) : (
+            <label className="flex items-center gap-1.5 text-[11px] text-ge-text2 cursor-pointer select-none"
+              title={includeAllTypes
+                ? 'All four worksheets are filled from their own tables'
+                : `Only the ${eqType || 'selected'} worksheet carries rows; the other three say they were not part of the report`}>
+              <input type="checkbox" className="accent-ge-accent"
+                checked={includeAllTypes}
+                onChange={e => setIncludeAllTypes(e.target.checked)} />
+              All four equipment types
+            </label>
+          )}
 
           {result && (
             <div className="ml-auto flex items-center gap-3">
@@ -1665,6 +1706,85 @@ export default function Reports() {
               className="text-[11px] text-ge-text3 hover:text-ge-danger leading-none"
               title="Dismiss"
             >×</button>
+          </div>
+        )}
+      </div>
+
+      {/* ── Generated reports ──────────────────────────────────────────────────
+          The files actually present in the backend's reports folder. Filename,
+          time, size, equipment category and reporting period come from the
+          server; a report generated before the index existed shows "—" for the
+          last two rather than a guess. Nothing here is deleted by the app. */}
+      <div className="card mb-3">
+        <div className="flex items-center justify-between mb-2">
+          <div className="card-title !mb-0">Generated Reports</div>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-md border border-ge-border overflow-hidden">
+              {['excel', 'csv'].map(k => (
+                <button key={k} type="button" onClick={() => setStoredKind(k)}
+                  aria-pressed={storedKind === k}
+                  className={`px-2.5 py-1 text-[11px] font-medium transition-colors border-r
+                              border-ge-border last:border-r-0 ${
+                    storedKind === k ? 'bg-ge-accent/15 text-ge-text1'
+                                     : 'bg-transparent text-ge-text3 hover:text-ge-text2'}`}>
+                  {k === 'excel' ? 'Excel' : 'CSV'}
+                </button>
+              ))}
+            </div>
+            <button className="btn btn-outline btn-sm" onClick={() => refreshStored(storedKind)}
+              disabled={storedBusy}>
+              {storedBusy ? <Spinner size={12} /> : '⟳'} Refresh
+            </button>
+          </div>
+        </div>
+
+        {storedDir && (
+          <div className="text-[11px] text-ge-text3 font-mono break-all mb-2">{storedDir}</div>
+        )}
+
+        {storedReports === null ? (
+          <div className="text-[12px] text-ge-text3 py-4 text-center">
+            Could not read the reports folder. Use Refresh to try again.
+          </div>
+        ) : storedReports.length === 0 ? (
+          <div className="text-[12px] text-ge-text3 py-4 text-center">
+            No {storedKind === 'excel' ? 'workbooks' : 'CSV files'} generated yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="data-table w-full">
+              <thead>
+                <tr>
+                  <th>File</th><th>Generated</th><th>Size</th>
+                  <th>Category</th><th>Reporting Period</th><th>Rows</th><th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {storedReports.map(f => (
+                  <tr key={f.filename}>
+                    <td className="font-mono text-[11px] break-all">{f.filename}</td>
+                    <td className="whitespace-nowrap">
+                      {f.created_at ? f.created_at.replace('T', ' ') : '—'}
+                    </td>
+                    <td className="text-right whitespace-nowrap">
+                      {f.bytes >= 1048576
+                        ? `${(f.bytes / 1048576).toFixed(1)} MB`
+                        : `${Math.max(Math.round(f.bytes / 1024), 1)} KB`}
+                    </td>
+                    <td>{f.category || '—'}</td>
+                    <td className="whitespace-nowrap text-[11px]">{f.period || '—'}</td>
+                    <td className="text-right">
+                      {f.rows === null || f.rows === undefined
+                        ? '—' : f.rows.toLocaleString()}
+                    </td>
+                    <td>
+                      <a className="text-[11px] text-ge-accent hover:underline whitespace-nowrap"
+                         href={storedReportUrl(storedKind, f.filename)}>Download</a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>

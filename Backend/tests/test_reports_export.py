@@ -209,6 +209,79 @@ def test_live():
         check("other three marked not selected", [by[n]["selected"] for n in ("Inverter", "SMB", "MFM")],
               [False, False, False])
 
+        # ── The Inverter report ───────────────────────────────────────────────
+        # Exactly four worksheets, named as the plant names them, mapped onto the
+        # four verified tables, always all four whatever was selected.
+        check("four inverter sheets declared", len(site.INVERTER_SHEETS), 4)
+        check("sheet names", [n for n, _ in site.INVERTER_SHEETS],
+              ["ICR1_Inverter_1", "ICR1_Inverter_2", "ICR2_Inverter_1", "ICR2_Inverter_2"])
+        check("mapped tables", [t for _, t in site.INVERTER_SHEETS],
+              ["ICR1_INVERTER1", "ICR1_INVERTER2", "ICR2_INVERTER1", "ICR2_INVERTER2"])
+
+        # Every mapped table exists, and no OTHER table is an inverter: anything
+        # else matching '%INVERTER%' is a combiner box.
+        from sqlalchemy import text as _text
+        matching = {r[0] for r in db.execute(_text(
+            "SELECT name FROM sys.tables WHERE name LIKE '%INVERTER%'")).fetchall()}
+        check("all four tables present", 
+              sorted(t for _, t in site.INVERTER_SHEETS if t in matching),
+              ["ICR1_INVERTER1", "ICR1_INVERTER2", "ICR2_INVERTER1", "ICR2_INVERTER2"])
+        check("nothing else is an inverter table",
+              sorted(t for t in matching
+                     if "SMB" not in t and t not in site.INVERTER_SHEET_OF),
+              [])
+        # All four carry the same column set, so one tag selection fits every sheet.
+        sets = {t: frozenset(schema_cache.get_data_columns(db, t))
+                for _, t in site.INVERTER_SHEETS}
+        check("identical column sets", len(set(sets.values())), 1)
+
+        # One inverter selected: its sheet fills, the other three keep their
+        # worksheet and say they were not selected.
+        ireq = ReportDataRequest(
+            equipment_type="Inverter", equipment_id="ICR1_INVERTER1",
+            equipment_ids=["ICR1_INVERTER1"], tags=["AC_POWER", "TODAY_GENERATION"],
+            from_datetime="2026-11-14T00:00:00", to_datetime="2026-11-14T23:59:59",
+            interval="raw", agg_function="avg")
+        idata, ifilename, ireport = w4.build_inverters(ireq)
+        isheets = {s["name"]: s for s in ireport["sheets"]}
+        check("inverter workbook sheet order", [s["name"] for s in ireport["sheets"]],
+              ["ICR1_Inverter_1", "ICR1_Inverter_2", "ICR2_Inverter_1", "ICR2_Inverter_2"])
+        check("inverter filename", ifilename.startswith("Meenakshi_Inverter_Report_")
+              and ifilename.endswith(".xlsx"), True)
+        check("selected inverter has rows", isheets["ICR1_Inverter_1"]["records"] > 0, True)
+        check("unselected inverters empty",
+              [isheets[n]["records"] for n in
+               ("ICR1_Inverter_2", "ICR2_Inverter_1", "ICR2_Inverter_2")], [0, 0, 0])
+
+        # 2026-11-14 holds one retransmitted poll per table. The sheet must carry
+        # 1,439 of the 1,440 source rows — the duplicate counted once.
+        q1 = isheets["ICR1_Inverter_1"]["quality"]
+        check("source rows on the retransmission day", q1["source_records"], 1440)
+        check("duplicate removed", q1["duplicate_records"], 1)
+        check("rows exported", isheets["ICR1_Inverter_1"]["records"], 1439)
+
+        # An identifier that is not one of the four is reported, never mapped onto
+        # another device.
+        breq = ReportDataRequest(
+            equipment_type="Inverter", equipment_id="ICR9_INVERTER7",
+            equipment_ids=["ICR9_INVERTER7"], tags=["AC_POWER"],
+            from_datetime="2026-11-14T00:00:00", to_datetime="2026-11-14T01:00:00",
+            interval="raw", agg_function="avg")
+        _, _, breport = w4.build_inverters(breq)
+        check("unknown identifier reported", breport["unknown_equipment"], ["ICR9_INVERTER7"])
+        check("unknown identifier produced no rows",
+              sum(s["records"] for s in breport["sheets"]), 0)
+
+        # Read the inverter workbook back.
+        try:
+            from openpyxl import load_workbook as _lw
+            import io as _io2
+            iwb = _lw(_io2.BytesIO(idata), read_only=True)
+            check("inverter workbook opens with its four sheets", iwb.sheetnames,
+                  ["ICR1_Inverter_1", "ICR1_Inverter_2", "ICR2_Inverter_1", "ICR2_Inverter_2"])
+        except ImportError:
+            skip("inverter workbook read-back", "openpyxl not installed")
+
         # Read it back: four worksheets, a frozen header, a filter, NULL as an em dash.
         try:
             from openpyxl import load_workbook

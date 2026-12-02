@@ -59,6 +59,39 @@ WMS_TABLE     = "WMS"
 INVERTERS = ["ICR1_INVERTER1", "ICR1_INVERTER2", "ICR2_INVERTER1", "ICR2_INVERTER2"]
 
 # Per-inverter daily and lifetime generation columns in DGR (kWh).
+# ── Inverter report sheet names ──────────────────────────────────────────────
+# The Inverter Excel report carries one worksheet per inverter, under the names
+# the plant's own paperwork uses. The mapping is explicit rather than derived
+# from the table name, because a display label is not evidence of which device a
+# table holds - so each pairing below was checked against ACE15MW on 2026-12-02:
+#
+#   · There are exactly four inverter tables. Every other table matching
+#     '%INVERTER%' is a string combiner box (ICR1_INVERTER1_SMB1 … ), 60 of them.
+#   · All four carry the same 28 columns. Only the ORDER differs: in
+#     ICR1_INVERTER1 the RY/YB/BR voltages sit at the end, in the other three
+#     they sit before TODAY_GENERATION. Reports select by column NAME, so this
+#     changes nothing - but a positional read of these tables would be wrong.
+#   · The four tables hold genuinely different readings at the same minute
+#     (13/11 10:01: 1133 / 928 / 1716 / 1110 kW), so none is a mirror of another.
+#   · Their TODAY_GENERATION counters sum to 98.5-98.7% of the plant's outgoing
+#     meter on three sample days (96,940 vs 95,604 kWh; 108,836 vs 107,243;
+#     91,755 vs 90,541) - the expected transformer and line loss, which is what
+#     confirms these four ARE the plant's inverters.
+#   · The ICR1 pair is the larger one (~30,560 kWh/day each against ~23,879 for
+#     ICR2), matching their 4,239 kW and 3,300 kW nameplates.
+#
+# Ordered: the workbook's worksheets appear in this order.
+INVERTER_SHEETS: List[tuple] = [
+    ("ICR1_Inverter_1", "ICR1_INVERTER1"),
+    ("ICR1_Inverter_2", "ICR1_INVERTER2"),
+    ("ICR2_Inverter_1", "ICR2_INVERTER1"),
+    ("ICR2_Inverter_2", "ICR2_INVERTER2"),
+]
+
+# table -> worksheet name
+INVERTER_SHEET_OF: Dict[str, str] = {tbl: sheet for sheet, tbl in INVERTER_SHEETS}
+
+
 DGR_TODAY_GEN = {inv: f"{inv}_TODAY_GENERATION" for inv in INVERTERS}
 DGR_TOTAL_GEN = {inv: f"{inv}_TOTAL_GENERATION" for inv in INVERTERS}
 DGR_YDAY_GEN  = {inv: f"{inv}_YESTERDAY_GENERATION" for inv in INVERTERS}
@@ -187,13 +220,15 @@ def unit_for(tag: str) -> str:
 
 
 def label_for(tag: str) -> str:
-    """A readable label: ICR1_INVERTER1_TODAY_GENERATION -> ICR1 Inverter1 Today Generation."""
-    words = []
-    for w in tag.replace(" ", "_").split("_"):
-        if not w:
-            continue
-        words.append(_LABEL_FIXES.get(w.upper(), w.capitalize() if not w.isdigit() else w))
-    return " ".join(words)
+    """A readable label: AMBIENT_TEMPRETURE -> 'Ambient Temperature'.
+
+    Delegates to `app/services/units.py` so a column has ONE display name
+    wherever it is read - the tag picker, the report table, the Excel header and
+    the CSV header. They disagreed before this: the picker corrected the
+    historian's "TEMPRETURE" and the exports did not.
+    """
+    from app.services.units import label_of         # local: avoids an import cycle
+    return label_of(tag)
 
 
 def group_of(table: str) -> str:
