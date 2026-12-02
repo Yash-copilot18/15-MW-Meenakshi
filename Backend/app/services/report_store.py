@@ -2,11 +2,10 @@
 """
 On-disk storage for generated reports.
 
-Everything the Reports module produces is written to ONE flat folder at the top
-of the project, so opening the project in File Explorer shows the reports
-without a further click:
+Everything the Reports module produces is written to ONE flat folder inside the
+user's Downloads folder, where they can find it without opening the project:
 
-    <project-root>/15 MW Meenakshi Reports/
+    %USERPROFILE%/Downloads/15 MW Meenakshi Reports/
         Meenakshi_Inverter_Report_2026-12-02_11-08-38.xlsx
         Meenakshi_ICR1_INVERTER1_Report_2026-12-02_11-08-45.csv
         report_index.json
@@ -20,14 +19,25 @@ directory the backend was started from.
 It is never a temp directory: a temp path would be cleared by the OS, which is
 the failure this module exists to prevent.
 
+Downloads is resolved through the Shell Known Folder API, so a redirected or
+OneDrive-backed Downloads folder is honoured rather than assumed to sit under
+the profile. If that call fails, %USERPROFILE%/Downloads is used instead.
+
+This resolves the folder of the account the BACKEND runs as. That is the right
+answer while the backend runs as the person using the app, which is how this
+installation is started. If it is ever run as a service account, set
+REPORT_STORAGE_DIR to an explicit path - otherwise the reports would land in the
+service account's profile, where nobody would look for them.
+
 Nothing here ever overwrites. `unique_path` stamps the name to the second and,
 if that name is somehow taken, appends `_2`, `_3`, … until it is free; the file
 is then created with O_EXCL so two threads racing on one name cannot both win.
 
-Reports written before this layout are still found. `LEGACY_DIRS` lists the
-folders earlier versions wrote to - `reports/`, `reports/excel/`, `reports/csv/`
-- and they are searched when listing and downloading. They are READ only;
-nothing new is ever written there, and nothing in them is moved or deleted.
+Reports written before this layout are still found. `legacy_dirs()` lists the
+folders earlier versions wrote to - the project's own `15 MW Meenakshi Reports`,
+`reports/`, `reports/excel/` and `reports/csv/` - and they are searched when
+listing and downloading. They are READ only; nothing new is ever written there,
+and nothing in them is deleted.
 """
 
 import json
@@ -78,12 +88,40 @@ class ReportStorageError(RuntimeError):
     """Raised when the store cannot be created or written. Never swallowed."""
 
 
+def _downloads_dir() -> str:
+    """The account's Downloads folder, redirection and OneDrive aware."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                        ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+        # FOLDERID_Downloads {374DE290-123F-4565-9164-39C4925E467B}
+        fid = _GUID(0x374DE290, 0x123F, 0x4565,
+                    (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B))
+        ptr = ctypes.c_wchar_p()
+        rc = ctypes.windll.shell32.SHGetKnownFolderPath(
+            ctypes.byref(fid), 0, None, ctypes.byref(ptr))
+        if rc == 0 and ptr.value:
+            path = ptr.value
+            ctypes.windll.ole32.CoTaskMemFree(ptr)
+            return path
+        logger.debug("SHGetKnownFolderPath(Downloads) returned %s", rc)
+    except Exception as exc:                                  # noqa: BLE001
+        logger.debug("Known-folder Downloads lookup unavailable: %s", exc)
+
+    profile = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    return os.path.join(profile, "Downloads")
+
+
 def root() -> str:
     """Absolute path of the report storage folder."""
     configured = (os.getenv("REPORT_STORAGE_DIR") or "").strip()
     if configured:
         return os.path.abspath(configured)
-    return os.path.join(_REPO_ROOT, STORAGE_DIRNAME)
+    return os.path.abspath(os.path.join(_downloads_dir(), STORAGE_DIRNAME))
 
 
 def legacy_dirs() -> List[str]:
@@ -96,8 +134,10 @@ def legacy_dirs() -> List[str]:
     if (os.getenv("REPORT_STORAGE_DIR") or "").strip():
         return []
     old = os.path.join(_REPO_ROOT, "reports")
-    return [os.path.abspath(p) for p in (old, os.path.join(old, "excel"),
-                                         os.path.join(old, "csv"))]
+    return [os.path.abspath(p) for p in (
+        os.path.join(_REPO_ROOT, STORAGE_DIRNAME),   # when it lived in the project
+        old, os.path.join(old, "excel"), os.path.join(old, "csv"),
+    )]
 
 
 def _check_kind(kind: str) -> str:
@@ -140,17 +180,19 @@ def _migrate_sidecars(new_root: str) -> None:
         if _MIGRATED:
             return
         _MIGRATED = True
-        old_root = os.path.join(_REPO_ROOT, "reports")
-        if os.path.abspath(old_root) == os.path.abspath(new_root):
-            return
-        for name in (SAVED_FILE, INDEX_FILE):
-            src, dst = os.path.join(old_root, name), os.path.join(new_root, name)
-            if os.path.isfile(src) and not os.path.exists(dst):
-                try:
-                    shutil.move(src, dst)
-                    logger.info("Moved %s into %s", name, new_root)
-                except OSError as exc:
-                    logger.warning("Could not move %s: %s", name, exc)
+        previous = [os.path.join(_REPO_ROOT, STORAGE_DIRNAME),
+                    os.path.join(_REPO_ROOT, "reports")]
+        for old_root in previous:
+            if os.path.abspath(old_root) == os.path.abspath(new_root):
+                continue
+            for name in (SAVED_FILE, INDEX_FILE):
+                src, dst = os.path.join(old_root, name), os.path.join(new_root, name)
+                if os.path.isfile(src) and not os.path.exists(dst):
+                    try:
+                        shutil.move(src, dst)
+                        logger.info("Moved %s into %s", name, new_root)
+                    except OSError as exc:
+                        logger.warning("Could not move %s: %s", name, exc)
 
 
 def stamp(when: Optional[datetime] = None) -> str:

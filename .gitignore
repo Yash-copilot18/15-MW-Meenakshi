@@ -11,5 +11,7 @@ __pycache__/
 # These are output, kept on disk so they survive a restart - not source.
 reports/
 
-# Generated reports now live in a top-level folder of their own.
+# Reports are written outside the repository now (Downloads/15 MW Meenakshi
+# Reports), so nothing generated lands here. Kept in case REPORT_STORAGE_DIR is
+# ever pointed back inside the project.
 15 MW Meenakshi Reports/
