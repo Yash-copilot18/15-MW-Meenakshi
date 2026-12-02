@@ -713,13 +713,13 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
         _require_known(set(EQUIPMENT_REGISTRY["SMB"].get("tables") or []),
                        "combiner boxes")
         data, filename, report = workbook_layouts.build_smbs(req)
-    elif eq_type == "MFM":
+    elif site.is_grouped_type(eq_type):
         # The identifier is a control room, so the check is against those (a bay
         # table is still accepted and maps back to the room that owns it).
-        _require_known(set(site.MFM_GROUPS)
-                       | {t for pairs in site.MFM_BAYS.values() for _, t in pairs},
+        _require_known(set(site.groups_for(eq_type))
+                       | {t for pairs in site.BAYS[eq_type].values() for _, t in pairs},
                        "control rooms")
-        data, filename, report = workbook_layouts.build_mfms(req)
+        data, filename, report = workbook_layouts.build_bays(req)
     else:
         data, filename, report = workbook_layouts.build(req, bool(req.include_all_types))
 

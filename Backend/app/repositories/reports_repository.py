@@ -120,17 +120,20 @@ class ReportsRepository:
         # incomer/outgoing meters with the annunciator, relay and breaker beside
         # each. So the picker offers the rooms, and each expands to its tables
         # wherever equipment is resolved (see site.expand_mfm).
-        if equipment_type == "MFM":
-            from app import site
+        from app import site
+        if site.is_grouped_type(equipment_type):
+            # MFM and IDT are reported per control room, so the picker offers the
+            # rooms and each expands to its own equipment (see site.expand_bay).
+            #
             # Same keys every other type returns. `display_name` is what the picker
-            # renders; naming it `equipment_name` here left that field undefined and
-            # the list fell back to the row number, so the checkboxes read "1" and
-            # "2" instead of ICR1 and ICR2.
+            # renders; naming it `equipment_name` left that field undefined and the
+            # list fell back to the row number, so the checkboxes read "1" and "2"
+            # instead of ICR1 and ICR2.
             return [{"equipment_id":    room,
                      "display_name":    room,
-                     "table_name":      site.MFM_BAYS[room][0][1],
-                     "equipment_count": len(site.MFM_BAYS[room])}
-                    for room in site.MFM_GROUPS]
+                     "table_name":      site.BAYS[equipment_type][room][0][1],
+                     "equipment_count": len(site.BAYS[equipment_type][room])}
+                    for room in site.groups_for(equipment_type)]
 
         def _display(table: str) -> str:
             # The merged "Tracker" type shows its devices as IS<nn> (IS01…IS24, the
@@ -168,11 +171,11 @@ class ReportsRepository:
             raise HTTPException(400, detail=f"Unknown type: {equipment_type}")
 
         from app import site
-        if equipment_type == "MFM" and site.is_mfm_group(equipment_id):
-            # The bay's union, so "all available columns" means every measurement
-            # the room reports, across its meters and switchgear.
+        if site.is_group(equipment_type, equipment_id):
+            # The room's union, so "all available columns" means every measurement
+            # it reports across its equipment.
             return ReportsRepository.get_tag_availability(
-                db, equipment_type, site.expand_mfm([equipment_id]))["tags"]
+                db, equipment_type, site.expand_bay(equipment_type, [equipment_id]))["tags"]
 
         table     = equipment_id or config["tables"][0]
         reg_tags  = config.get("tags", {})
@@ -220,8 +223,7 @@ class ReportsRepository:
 
         reg_tags = config.get("tags", {})
         from app import site
-        if equipment_type == "MFM":
-            equipment_ids = site.expand_mfm(equipment_ids or [])
+        equipment_ids = site.expand_bay(equipment_type, equipment_ids or [])
         ids = [e for e in (equipment_ids or []) if e and _safe_name(e.replace(".", "_"))]
         if not ids:
             ids = [config["tables"][0]]

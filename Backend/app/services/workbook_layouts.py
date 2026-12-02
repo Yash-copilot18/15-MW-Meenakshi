@@ -32,6 +32,7 @@ the API response and in each worksheet's metadata block.
 """
 
 import logging
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -469,6 +470,11 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
 # One worksheet is one table, so no row can reach the wrong sheet: ICR1 and ICR2
 # data cannot mix, and nor can two inverters' boxes.
 
+def _safe_name(value: str) -> str:
+    """A filename-safe fragment of an equipment type."""
+    return re.sub(r"[^A-Za-z0-9]+", "_", str(value or "")).strip("_") or "Report"
+
+
 SMB_NOT_SELECTED = "No data available — {sheet} was not selected for this report."
 SMB_NO_RECORDS   = ("No data available — {sheet} returned no records for "
                     "{frm} to {to}.")
@@ -620,36 +626,45 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
     return data, filename, report
 
 
-# ── The MFM report: one worksheet per item of a control room's bay ──────────
+# ── The bay report: one worksheet per item of a control room ────────────────
 #
-# An MFM report covers a control room's whole metering bay, so the equipment
-# picker offers the rooms and each becomes its bay's worksheets:
+# Used by the two equipment types that are reported per control room rather
+# than per table — MFM and IDT. The picker offers the rooms, and each becomes
+# its own equipment's worksheets:
 #
-#   ICR1 (13)  ACDB · INC1_MFM · INC2_MFM · OG_MFM · OG_ANNUNCIATOR · OG_RELAY
-#              OG_VCB · IC1_ANNUNCIATOR · IC2_ANNUNCIATOR · IC1_RELAY
-#              IC2_RELAY · IC1_VCB · IC2_VCB
-#   ICR2 (5)   ACDB · ICOG_MFM · ICOG_ANNUNCIATOR · ICOG_RELAY · ICOG_VCB
+#   MFM  ICR1 (13)  ACDB · INC1_MFM · INC2_MFM · OG_MFM · OG_ANNUNCIATOR
+#                   OG_RELAY · OG_VCB · IC1_ANNUNCIATOR · IC2_ANNUNCIATOR
+#                   IC1_RELAY · IC2_RELAY · IC1_VCB · IC2_VCB
+#        ICR2 (5)   ACDB · ICOG_MFM · ICOG_ANNUNCIATOR · ICOG_RELAY · ICOG_VCB
+#   IDT  ICR1 (1)   IDT
+#        ICR2 (1)   IDT
 #
-# MFM only: no Inverter, SMB or IDT sheet appears. With both rooms selected the
-# names are prefixed (ICR1_ACDB, ICR2_ACDB) so none can be confused, and the
-# workbook holds all 18.
+# One type only: an MFM export has no Inverter, SMB or IDT sheet, and an IDT
+# export has none of the others. With more than one room selected the names are
+# prefixed (ICR1_ACDB, ICR2_ACDB; ICR1_IDT, ICR2_IDT) so none can be confused.
 #
 # A fourth LAYOUT, not a fourth implementation — rows from `_fetch_one`, sheets
 # from `report_excel`, columns named by `units`, duplicates measured by
 # `data_quality`, exactly as the other three.
 #
 # One worksheet is one table, so ICR1 and ICR2 measurements cannot mix. Each
-# sheet carries that equipment's OWN columns: the bay's tables measure very
-# different things - 32 electrical channels on a meter, 6 contacts on a relay -
-# and a shared header would promise columns most of them do not have.
+# sheet carries that equipment's OWN columns: a bay's tables measure very
+# different things - 32 electrical channels on a meter, 6 contacts on a relay,
+# 4 temperatures on a transformer - and a shared header would promise columns
+# most of them do not have.
 
-MFM_NOT_SELECTED = "No data available \u2014 {sheet} was not selected for this report."
-MFM_NO_RECORDS   = ("No data available \u2014 {sheet} returned no records for "
+
+BAY_NOT_SELECTED = "No data available — {sheet} was not selected for this report."
+BAY_NO_RECORDS   = ("No data available — {sheet} returned no records for "
                     "{frm} to {to}.")
 
 
-def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
-    """One workbook, one worksheet per energy meter. Returns (bytes, filename, report)."""
+def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
+    """One workbook, one worksheet per item of the selected control rooms.
+
+    Serves every equipment type whose picker offers rooms (MFM, IDT). Returns
+    (bytes, filename, report).
+    """
     import io
 
     t0 = time.perf_counter()
@@ -664,20 +679,20 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
     # The rooms asked for. An identifier that is a bay TABLE rather than a room
     # is mapped back to the room that owns it, so a saved report naming a meter
     # directly still produces that meter's bay.
+    eq_type = (req.equipment_type or "").strip()
     asked = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
     rooms, unknown = [], []
-    table_room = {t: r for r, pairs in site.MFM_BAYS.items() for _, t in pairs}
     for ident in asked:
-        room = (str(ident).upper() if site.is_mfm_group(ident)
-                else table_room.get(str(ident)))
+        room = (str(ident).upper() if site.is_group(eq_type, ident)
+                else site.room_of(eq_type, str(ident)))
         if room is None:
             unknown.append(ident)
         elif room not in rooms:
             rooms.append(room)
     if not rooms and not unknown:
-        rooms = list(site.MFM_GROUPS)
+        rooms = site.groups_for(eq_type)
 
-    all_sheets = site.mfm_bay_sheets(rooms)
+    all_sheets = site.bay_sheets(eq_type, rooms)
     selected   = [t for _, t in all_sheets]
 
     # Each table's OWN columns, so an empty sheet's header shows what that
@@ -691,7 +706,7 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
         for _, table in all_sheets:
             own_columns[table] = set(schema_cache.get_data_columns(_db, table) or {})
     except Exception as exc:                                      # noqa: BLE001
-        logger.warning("MFM column lookup failed: %s", exc)
+        logger.warning("%s column lookup failed: %s", eq_type, exc)
     finally:
         _db.close()
 
@@ -706,7 +721,7 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
             # meter's channels. `_fetch_one` falls back to the table's full set
             # when the request's tags do not apply, which is what [] means here.
             futures = {
-                pool.submit(_fetch_one, "MFM", table, [],
+                pool.submit(_fetch_one, eq_type, table, [],
                             from_dt, to_dt, interval, agg, SHEET_ROW_BUDGET): table
                 for table in selected
             }
@@ -724,7 +739,7 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
     used: set = set()
 
     report = {
-        "layout": "mfm",
+        "layout": eq_type.lower(),
         "sheets": [], "errors": [], "truncated": [],
         "unknown_equipment": unknown,
         "generated_at": generated_at.isoformat(timespec="seconds"),
@@ -732,8 +747,8 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
     if unknown:
         report["errors"].append({
             "sheet": "", "equipment": ", ".join(unknown),
-            "error": ("Not one of this plant's control rooms or bay tables; left "
-                      "out of the workbook rather than mapped onto another."),
+            "error": (f"Not one of this plant's control rooms or {eq_type} tables; "
+                      f"left out of the workbook rather than mapped onto another."),
         })
 
     all_quality: List[dict] = []
@@ -771,7 +786,7 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
         meta_fields = [
             ("Plant",              site.SITE_NAME),
             ("Location",           site.SITE_LOCATION),
-            ("Equipment Category", "MFM"),
+            ("Equipment Category", eq_type),
             ("Equipment",          table),
             ("From",               _fmt_dt(req.from_datetime)),
             ("To",                 _fmt_dt(req.to_datetime)),
@@ -780,12 +795,12 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
             ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
         ]
 
-        message = (MFM_NO_RECORDS if is_selected else MFM_NOT_SELECTED).format(
+        message = (BAY_NO_RECORDS if is_selected else BAY_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
 
         report_excel.write_report_sheet(
             wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
-            {"subtitle": f"{sheet_name} — Energy Meter Data Report",
+            {"subtitle": f"{sheet_name} — {eq_type} Data Report",
              "meta_fields": meta_fields},
             columns, rows, units.header_of, nodata_message=message,
         )
@@ -804,11 +819,12 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
 
     report["quality"] = data_quality.combine(all_quality) if all_quality else None
     report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
-    filename = f"Meenakshi_MFM_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+    filename = (f"Meenakshi_{_safe_name(eq_type)}_Report_"
+                f"{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx")
 
     report["rooms"] = rooms
-    logger.info("MFM workbook | rooms=%s | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
-                rooms, len(report["sheets"]),
+    logger.info("%s workbook | rooms=%s | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
+                eq_type, rooms, len(report["sheets"]),
                 sum(1 for s in report["sheets"] if s["records"]),
                 sum(s["records"] for s in report["sheets"]),
                 len(data), (time.perf_counter() - t0) * 1000)

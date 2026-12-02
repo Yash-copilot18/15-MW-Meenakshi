@@ -401,7 +401,7 @@ def test_live():
             tags=["AVERAGE_LINE_VOLTAGE"], from_datetime="2026-11-13T10:00:00",
             to_datetime="2026-11-13T12:00:00", interval="hourly",
             agg_function="avg", page=1, page_size=10000)
-        bdata, bfilename, breport = w4.build_mfms(breq)
+        bdata, bfilename, breport = w4.build_bays(breq)
         check("mfm filename", bfilename.startswith("Meenakshi_MFM_Report_")
               and bfilename.endswith(".xlsx"), True)
         check("thirteen worksheets for ICR1", len(breport["sheets"]), 13)
@@ -428,6 +428,42 @@ def test_live():
                   bwb.sheetnames, [n for n, _ in site.MFM_BAYS["ICR1"]])
         except ImportError:
             skip("mfm workbook read-back", "openpyxl not installed")
+
+        # ── The IDT report: one transformer per control room ──────────────────
+        check("IDT is reported per control room", site.groups_for("IDT"), ["ICR1", "ICR2"])
+        check("one transformer per room",
+              {r: [t for _, t in p] for r, p in site.IDT_BAYS.items()},
+              {"ICR1": ["ICR1_IDT"], "ICR2": ["ICR2_IDT"]})
+        check("both transformer tables exist",
+              sorted(t for t in ("ICR1_IDT", "ICR2_IDT") if t not in real), [])
+        check("one room keeps the short sheet name",
+              [n for n, _ in site.bay_sheets("IDT", ["ICR1"])], ["IDT"])
+        check("both rooms prefix, so the two cannot be confused",
+              [n for n, _ in site.bay_sheets("IDT", ["ICR1", "ICR2"])],
+              ["ICR1_IDT", "ICR2_IDT"])
+
+        ilist = ReportsRepository.get_equipment_list(db, "IDT")
+        check("the IDT picker lists the rooms by name",
+              [(e["equipment_id"], e.get("display_name")) for e in ilist],
+              [("ICR1", "ICR1"), ("ICR2", "ICR2")])
+
+        ireq2 = ReportDataRequest(
+            equipment_type="IDT", equipment_id="ICR1", equipment_ids=["ICR1", "ICR2"],
+            tags=["IDT_OTI"], from_datetime="2026-11-13T10:00:00",
+            to_datetime="2026-11-13T12:00:00", interval="hourly",
+            agg_function="avg", page=1, page_size=10000)
+        idt_data, ifilename2, ireport2 = w4.build_bays(ireq2)
+        check("idt filename", ifilename2.startswith("Meenakshi_IDT_Report_"), True)
+        check("two worksheets, one per transformer", len(ireport2["sheets"]), 2)
+        check("IDT only — no other category sheet",
+              {"Inverter", "SMB", "MFM"} & {x["name"] for x in ireport2["sheets"]}, set())
+        check("each names its own transformer",
+              [(x["name"], x["equipment"]) for x in ireport2["sheets"]],
+              [("ICR1_IDT", "ICR1_IDT"), ("ICR2_IDT", "ICR2_IDT")])
+        check("each carries the four temperature indicators",
+              [len(set(x["columns"]) - {"_equipment"}) for x in ireport2["sheets"]], [4, 4])
+        check("both transformers returned rows",
+              all(x["records"] > 0 for x in ireport2["sheets"]), True)
 
         # ── Intervals ─────────────────────────────────────────────────────────
         from app.services import intervals as iv

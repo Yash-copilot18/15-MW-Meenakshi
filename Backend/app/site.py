@@ -23,7 +23,7 @@ writes as a daily summary - a different arrangement from a site that exports a
 PPC block, and the reason the dashboard queries in this project are its own.
 """
 
-from typing import Dict, List
+from typing import Dict, List, Optional
 import re
 
 from app.config import get_installed_capacity_mw
@@ -188,6 +188,88 @@ MFM_BAYS: Dict[str, List[tuple]] = {
     ],
 }
 
+# ── Transformer (IDT) bays ───────────────────────────────────────────────────
+# One inverter duty transformer per control room, each with the same four
+# temperature indicators (oil, HV winding, both LV windings). Checked against
+# ACE15MW on 2026-12-02: ICR1_IDT and ICR2_IDT are the only transformer tables.
+IDT_BAYS: Dict[str, List[tuple]] = {
+    "ICR1": [("IDT", "ICR1_IDT")],
+    "ICR2": [("IDT", "ICR2_IDT")],
+}
+
+# Equipment types whose picker offers CONTROL ROOMS rather than tables. Each
+# room stands for its own set of equipment, and one selection becomes that
+# set's worksheets. Every type not listed here keeps naming its tables
+# directly, which is right where the table IS the equipment - an inverter, a
+# combiner box.
+BAYS: Dict[str, Dict[str, List[tuple]]] = {"MFM": MFM_BAYS, "IDT": IDT_BAYS}
+
+
+def is_grouped_type(equipment_type: str) -> bool:
+    """True when this type's picker offers control rooms."""
+    return equipment_type in BAYS
+
+
+def groups_for(equipment_type: str) -> List[str]:
+    """The control rooms this type offers, in order."""
+    return list(BAYS.get(equipment_type) or {})
+
+
+def is_group(equipment_type: str, identifier: str) -> bool:
+    """True when the identifier names a control room rather than a table."""
+    return str(identifier or "").upper() in (BAYS.get(equipment_type) or {})
+
+
+def bay_sheets(equipment_type: str, groups: List[str]) -> List[tuple]:
+    """[(worksheet name, table)] for the selected rooms, in bay order.
+
+    One room keeps its bay's short names. With more than one the names would
+    collide — every bay has an ACDB, every room an IDT — so each is prefixed
+    with its room.
+    """
+    bays = BAYS.get(equipment_type) or {}
+    wanted = {str(x).upper() for x in (groups or [])}
+    chosen = [g for g in bays if g in wanted]
+    prefix = len(chosen) > 1
+    out: List[tuple] = []
+    for room in chosen:
+        for sheet, table in bays[room]:
+            out.append((f"{room}_{sheet}" if prefix else sheet, table))
+    return out
+
+
+def expand_bay(equipment_type: str, identifiers: List[str]) -> List[str]:
+    """Replace any control-room identifier with its tables, order preserved.
+
+    An identifier that is already a table passes through, so a saved report
+    naming one directly keeps working.
+    """
+    bays = BAYS.get(equipment_type) or {}
+    if not bays:
+        return list(identifiers or [])
+    out: List[str] = []
+    for ident in identifiers or []:
+        key = str(ident or "").upper()
+        if key in bays:
+            out.extend(t for _, t in bays[key])
+        elif ident:
+            out.append(ident)
+    seen, unique = set(), []
+    for t in out:
+        if t not in seen:
+            seen.add(t)
+            unique.append(t)
+    return unique
+
+
+def room_of(equipment_type: str, table: str) -> Optional[str]:
+    """Which room owns a bay table, or None when it is not one."""
+    for room, pairs in (BAYS.get(equipment_type) or {}).items():
+        if any(t == table for _, t in pairs):
+            return room
+    return None
+
+
 # The identifiers the picker offers for MFM.
 MFM_GROUPS: List[str] = list(MFM_BAYS)
 
@@ -199,7 +281,7 @@ MFM_UNGROUPED: List[tuple] = [("1_5MW_ACDB", "1_5MW_ACDB_MFM")]
 
 def is_mfm_group(identifier: str) -> bool:
     """True when the identifier names a control room rather than a table."""
-    return str(identifier or "").upper() in MFM_BAYS
+    return is_group("MFM", identifier)
 
 
 def mfm_bay_sheets(groups: List[str]) -> List[tuple]:
@@ -210,13 +292,7 @@ def mfm_bay_sheets(groups: List[str]) -> List[tuple]:
     prefixed with its room; the sheet still says which equipment it is, and no
     two sheets can be confused.
     """
-    chosen = [g for g in MFM_GROUPS if g in {str(x).upper() for x in (groups or [])}]
-    prefix = len(chosen) > 1
-    out: List[tuple] = []
-    for room in chosen:
-        for sheet, table in MFM_BAYS[room]:
-            out.append((f"{room}_{sheet}" if prefix else sheet, table))
-    return out
+    return bay_sheets("MFM", groups)
 
 
 def expand_mfm(identifiers: List[str]) -> List[str]:
@@ -225,19 +301,7 @@ def expand_mfm(identifiers: List[str]) -> List[str]:
     An identifier that is already a table is passed through, so a caller that
     still names a meter directly keeps working.
     """
-    out: List[str] = []
-    for ident in identifiers or []:
-        key = str(ident or "").upper()
-        if key in MFM_BAYS:
-            out.extend(t for _, t in MFM_BAYS[key])
-        elif ident:
-            out.append(ident)
-    seen, unique = set(), []
-    for t in out:
-        if t not in seen:
-            seen.add(t)
-            unique.append(t)
-    return unique
+    return expand_bay("MFM", identifiers)
 
 
 def smb_sheets(tables: List[str]) -> List[tuple]:

@@ -46,15 +46,12 @@ _COUNT_WORKERS = 6
 def _resolve_equipment(equipment_type: str, equipment_ids: List[str]) -> List[str]:
     """Turn the picker's identifiers into the tables to read.
 
-    For MFM those are control rooms - ICR1, ICR2 - each standing for its whole
-    metering bay, so one selection becomes that bay's meters and switchgear. Any
-    other type, and any identifier that is already a table, passes through
-    unchanged.
+    For MFM and IDT those are control rooms - ICR1, ICR2 - each standing for its
+    own equipment, so one selection becomes that room's tables. Any other type,
+    and any identifier that is already a table, passes through unchanged.
     """
-    if equipment_type == "MFM":
-        from app import site
-        return site.expand_mfm(equipment_ids or [])
-    return list(equipment_ids or [])
+    from app import site
+    return site.expand_bay(equipment_type, equipment_ids or [])
 
 
 def _map_tags_to_columns(equipment_type: str, tags: List[str]) -> List[str]:
@@ -503,14 +500,13 @@ class ReportsService:
         if req.to_datetime <= req.from_datetime:
             raise HTTPException(400, detail="to_datetime must be after from_datetime")
 
-        # A control room is not a table — it is a bay of them. Selecting ICR1 on
-        # its own still arrives here as "one equipment", so it is handed to the
-        # batch path, which reads every table in the bay and merges them.
-        if req.equipment_type == "MFM":
-            from app import site
-            if site.is_mfm_group(req.equipment_id):
-                return ReportsService.get_report_data_batch(
-                    req, site.expand_mfm([req.equipment_id]))
+        # A control room is not a table — it stands for the equipment in it.
+        # Selecting ICR1 on its own still arrives here as "one equipment", so it
+        # is handed to the batch path, which reads every table and merges them.
+        from app import site
+        if site.is_group(req.equipment_type, req.equipment_id):
+            return ReportsService.get_report_data_batch(
+                req, site.expand_bay(req.equipment_type, [req.equipment_id]))
 
         # Same resolver + canonical ordering the batch path uses, so a single-equipment
         # preview and a merged multi-equipment preview return columns in one order.

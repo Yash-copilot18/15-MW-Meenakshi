@@ -316,6 +316,11 @@ const eqTypeLabel = (t) => (t === 'Tracker' ? 'Trackers' : t)
 // navigating straight to Analytics always finds the latest range.
 const RANGE_PUBLISH_MS = 400
 
+// Equipment types reported per CONTROL ROOM rather than per table. Their picker
+// offers ICR1/ICR2 and each room expands to its own equipment, so there is no
+// per-column choice to make — mirrors site.BAYS on the backend.
+const BAY_TYPES = ['MFM', 'IDT']
+
 const DEFAULT_PAGE_SIZE = 100
 const PAGE_SIZE_OPTIONS = [50, 100, 250, 500]
 
@@ -1504,26 +1509,28 @@ export default function Reports() {
           equipment changes, so the panel opens fully selected; Select All / Clear All,
           search and per-tag toggling let the user refine it.
 
-          MFM is the exception: it reports every measurement, with no column to
-          choose between. The picker is not shown and all of its tags are used, so
-          the meter readings appear on Load Data without anyone picking columns
-          first. Nothing else changes — the same tags are sent, and the three
-          counters only some meters carry are still reported per meter as skipped. */}
+          MFM and IDT are the exceptions. Both are reported per control room, and
+          a room's equipment each measures its own thing, so there is no shared
+          column to choose between. The picker is not shown and every tag is used,
+          so the readings appear on Load Data without anyone picking columns first.
+          Nothing else changes — the same tags are sent. */}
       <div className="card mb-3">
         {loadingTags ? (
           <div className="flex items-center gap-2 py-6 text-ge-text3 text-[12px]">
             <Spinner size={14} /> Loading tags from database...
           </div>
-        ) : tagList.length > 0 && eqType === 'MFM' ? (
+        ) : tagList.length > 0 && BAY_TYPES.includes(eqType) ? (
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-[10px] font-semibold text-ge-text3 uppercase tracking-widest">
                 Measurements
               </div>
               <div className="text-[12px] text-ge-text2 mt-1">
-                Every measurement of the selected control room is included —
-                its ACDB and incomer/outgoing meters with the annunciator, relay and
-                breaker beside each.
+                Every measurement of the selected control room is included
+                {eqType === 'MFM'
+                  ? ' — its ACDB and incomer/outgoing meters with the annunciator, '
+                    + 'relay and breaker beside each.'
+                  : '.'}
                 <span className="text-ge-text3">
                   {' '}Each worksheet carries that equipment&rsquo;s own columns.
                 </span>
@@ -1638,6 +1645,11 @@ export default function Reports() {
             <span className="text-[11px] text-ge-text3"
               title="ICR1_Inverter_1 · ICR1_Inverter_2 · ICR2_Inverter_1 · ICR2_Inverter_2">
               Workbook: one sheet per inverter
+            </span>
+          ) : eqType === 'IDT' ? (
+            <span className="text-[11px] text-ge-text3"
+              title="One worksheet per inverter duty transformer">
+              Workbook: one sheet per transformer
             </span>
           ) : eqType === 'SMB' ? (
             <span className="text-[11px] text-ge-text3"
