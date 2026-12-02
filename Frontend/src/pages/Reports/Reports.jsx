@@ -933,11 +933,6 @@ export default function Reports() {
   // EVERY report/equipment type: a range of one month or less offers 1m/5m/15m/
   // 30m/Hourly, a longer range offers only 30m/Hourly. Recomputed on every From/To
   // change, so the list is always in step with the dates.
-  // How many tags are not on every selected equipment — shown in the MFM note,
-  // where there is no picker to carry the per-tag N/M badge.
-  const partialTagCount = useMemo(
-    () => tagList.filter(t => t.available === false).length, [tagList])
-
   const availableIntervals = useMemo(
     () => intervalsForRange(fromDate, toDate), [fromDate, toDate])
 
@@ -1526,13 +1521,12 @@ export default function Reports() {
                 Measurements
               </div>
               <div className="text-[12px] text-ge-text2 mt-1">
-                All {tagList.length} meter measurements are included.
-                {partialTagCount > 0 && (
-                  <span className="text-ge-text3">
-                    {' '}{partialTagCount} of them {partialTagCount > 1 ? 'are' : 'is'} not on
-                    every selected meter and will read as unavailable there.
-                  </span>
-                )}
+                Every measurement of the selected control room is included —
+                its ACDB and incomer/outgoing meters with the annunciator, relay and
+                breaker beside each.
+                <span className="text-ge-text3">
+                  {' '}Each worksheet carries that equipment&rsquo;s own columns.
+                </span>
               </div>
             </div>
             <span className="status-pill pill-blue flex-shrink-0">{selected.size} tags</span>

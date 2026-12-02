@@ -620,19 +620,28 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
     return data, filename, report
 
 
-# ── The MFM report: one worksheet per energy meter ──────────────────────────
+# ── The MFM report: one worksheet per item of a control room's bay ──────────
 #
-# Seven worksheets, one per meter, named by its own table. MFM only: no
-# Inverter, SMB or IDT sheet appears, because an MFM export is an MFM report.
+# An MFM report covers a control room's whole metering bay, so the equipment
+# picker offers the rooms and each becomes its bay's worksheets:
+#
+#   ICR1 (13)  ACDB · INC1_MFM · INC2_MFM · OG_MFM · OG_ANNUNCIATOR · OG_RELAY
+#              OG_VCB · IC1_ANNUNCIATOR · IC2_ANNUNCIATOR · IC1_RELAY
+#              IC2_RELAY · IC1_VCB · IC2_VCB
+#   ICR2 (5)   ACDB · ICOG_MFM · ICOG_ANNUNCIATOR · ICOG_RELAY · ICOG_VCB
+#
+# MFM only: no Inverter, SMB or IDT sheet appears. With both rooms selected the
+# names are prefixed (ICR1_ACDB, ICR2_ACDB) so none can be confused, and the
+# workbook holds all 18.
 #
 # A fourth LAYOUT, not a fourth implementation — rows from `_fetch_one`, sheets
 # from `report_excel`, columns named by `units`, duplicates measured by
 # `data_quality`, exactly as the other three.
 #
-# The meters do not all carry the same columns: the export-energy counters are
-# on the four incomer/outgoing meters and absent from the three ACDB ones. Each
-# worksheet therefore shows that meter's own columns, which is the honest shape
-# for a per-meter sheet - no column that the meter does not measure.
+# One worksheet is one table, so ICR1 and ICR2 measurements cannot mix. Each
+# sheet carries that equipment's OWN columns: the bay's tables measure very
+# different things - 32 electrical channels on a meter, 6 contacts on a relay -
+# and a shared header would promise columns most of them do not have.
 
 MFM_NOT_SELECTED = "No data available \u2014 {sheet} was not selected for this report."
 MFM_NO_RECORDS   = ("No data available \u2014 {sheet} returned no records for "
@@ -652,15 +661,29 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
     agg_label      = intervals.agg_label(req.interval, req.agg_function)
     generated_at   = datetime.now()
 
-    registry   = EQUIPMENT_REGISTRY.get("MFM") or {}
-    all_sheets = site.mfm_sheets(list(registry.get("tables") or []))
-    known      = {tbl for _, tbl in all_sheets}
+    # The rooms asked for. An identifier that is a bay TABLE rather than a room
+    # is mapped back to the room that owns it, so a saved report naming a meter
+    # directly still produces that meter's bay.
+    asked = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+    rooms, unknown = [], []
+    table_room = {t: r for r, pairs in site.MFM_BAYS.items() for _, t in pairs}
+    for ident in asked:
+        room = (str(ident).upper() if site.is_mfm_group(ident)
+                else table_room.get(str(ident)))
+        if room is None:
+            unknown.append(ident)
+        elif room not in rooms:
+            rooms.append(room)
+    if not rooms and not unknown:
+        rooms = list(site.MFM_GROUPS)
 
-    # Each meter's OWN columns, so an empty sheet's header can show what that
-    # meter measures rather than the registry's union. The union would promise
-    # the export-energy counters on the three ACDB meters, which do not have
-    # them — a header for a column the meter cannot report. Read from the warm
-    # schema cache, so this is a dictionary lookup, not a query.
+    all_sheets = site.mfm_bay_sheets(rooms)
+    selected   = [t for _, t in all_sheets]
+
+    # Each table's OWN columns, so an empty sheet's header shows what that
+    # equipment measures rather than a shared union — a relay has six contacts,
+    # a meter thirty-two channels. Read from the warm schema cache, so this is a
+    # dictionary lookup, not a query.
     own_columns: Dict[str, set] = {}
     _db = SessionLocal()
     try:
@@ -668,22 +691,22 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
         for _, table in all_sheets:
             own_columns[table] = set(schema_cache.get_data_columns(_db, table) or {})
     except Exception as exc:                                      # noqa: BLE001
-        logger.warning("MFM column lookup failed, falling back to the registry: %s", exc)
+        logger.warning("MFM column lookup failed: %s", exc)
     finally:
         _db.close()
 
-    asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
-    selected = [e for e in asked if e in known]
-    unknown  = [e for e in asked if e not in known]
-
     if progress:
-        progress(2, f"Reading {len(selected)} meter(s)…")
+        progress(2, f"Reading {len(selected)} item(s) across {len(rooms)} control room(s)…")
 
     fetched: Dict[str, dict] = {}
     if selected:
         with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(selected))) as pool:
+            # Each item is read with its OWN columns: the bay's tables measure
+            # different things, so a shared tag list would ask a relay for a
+            # meter's channels. `_fetch_one` falls back to the table's full set
+            # when the request's tags do not apply, which is what [] means here.
             futures = {
-                pool.submit(_fetch_one, "MFM", table, list(req.tags or []),
+                pool.submit(_fetch_one, "MFM", table, [],
                             from_dt, to_dt, interval, agg, SHEET_ROW_BUDGET): table
                 for table in selected
             }
@@ -709,15 +732,14 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
     if unknown:
         report["errors"].append({
             "sheet": "", "equipment": ", ".join(unknown),
-            "error": ("Not one of this plant's energy meter tables; left out of the "
-                      "workbook rather than mapped onto another meter."),
+            "error": ("Not one of this plant's control rooms or bay tables; left "
+                      "out of the workbook rather than mapped onto another."),
         })
 
     all_quality: List[dict] = []
-    registry_tags = set(registry.get("tags") or {})
 
     for idx, (sheet_name, table) in enumerate(all_sheets):
-        is_selected = table in selected
+        is_selected = True            # every sheet in a selected bay is covered
         got     = fetched.get(table) or {}
         result  = got.get("result") or {}
         quality = got.get("quality")
@@ -737,9 +759,10 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
             if col != "timestamp" and col not in columns:
                 columns.append(col)
         if len(columns) == 2:
-            # Narrowed to this meter's own columns — never the union.
-            available = own_columns.get(table) or registry_tags
-            columns += [t for t in (req.tags or []) if t in available]
+            # This equipment's own columns, in schema order. No tag selection is
+            # offered for an MFM report, so a sheet with no rows still shows
+            # everything that equipment measures.
+            columns += list(own_columns.get(table) or ())
         rows = [{"_equipment": table, **r} for r in rows]
 
         if quality:
@@ -783,8 +806,9 @@ def build_mfms(req, progress: Optional[Callable[[int, str], None]] = None):
     report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
     filename = f"Meenakshi_MFM_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
 
-    logger.info("MFM workbook | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
-                len(report["sheets"]),
+    report["rooms"] = rooms
+    logger.info("MFM workbook | rooms=%s | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
+                rooms, len(report["sheets"]),
                 sum(1 for s in report["sheets"] if s["records"]),
                 sum(s["records"] for s in report["sheets"]),
                 len(data), (time.perf_counter() - t0) * 1000)

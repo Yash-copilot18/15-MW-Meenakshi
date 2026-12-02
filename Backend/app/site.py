@@ -149,6 +149,97 @@ def mfm_sheets(tables: List[str]) -> List[tuple]:
     return [(t, t) for t in known + extra]
 
 
+# ── MFM report: the switchgear bay of a control room ─────────────────────────
+# An MFM report covers a control room's whole metering bay, not just its energy
+# meters: the ACDB and incomer/outgoing meters together with the annunciator,
+# protection relay and breaker beside each of them. The equipment picker offers
+# the control rooms, ICR1 and ICR2, and each becomes its bay's worksheets.
+#
+# Every pairing below was checked against ACE15MW on 2026-12-02; all 18 tables
+# exist and none was substituted or invented.
+#
+# The two bays are NOT symmetrical, and that is the plant, not an omission:
+# ICR1 has two incomers (IC1, IC2) each with its own annunciator, relay and VCB
+# plus a separate outgoing feeder - 13 tables. ICR2 has a single combined
+# incoming-outgoing feeder, ICOG, so its bay is 5 tables. There is no
+# ICR2_INCOMER1/2 and no ICR2_IC1/IC2 switchgear in the database.
+MFM_BAYS: Dict[str, List[tuple]] = {
+    "ICR1": [
+        ("ACDB",            "ICR1_ACDB_MFM"),
+        ("INC1_MFM",        "ICR1_INCOMER1_MFM"),
+        ("INC2_MFM",        "ICR1_INCOMER2_MFM"),
+        ("OG_MFM",          "ICR1_OG_MFM"),
+        ("OG_ANNUNCIATOR",  "ICR1_OG_ANNUNCIATOR"),
+        ("OG_RELAY",        "ICR1_OG_RELAY"),
+        ("OG_VCB",          "ICR1_OG_VCB"),
+        ("IC1_ANNUNCIATOR", "ICR1_IC1_ANNUNCIATOR"),
+        ("IC2_ANNUNCIATOR", "ICR1_IC2_ANNUNCIATOR"),
+        ("IC1_RELAY",       "ICR1_IC1_RELAY"),
+        ("IC2_RELAY",       "ICR1_IC2_RELAY"),
+        ("IC1_VCB",         "ICR1_IC1_VCB"),
+        ("IC2_VCB",         "ICR1_IC2_VCB"),
+    ],
+    "ICR2": [
+        ("ACDB",             "ICR2_ACDB_MFM"),
+        ("ICOG_MFM",         "ICR2_ICOG_MFM"),
+        ("ICOG_ANNUNCIATOR", "ICR2_ICOG_ANNUNCIATOR"),
+        ("ICOG_RELAY",       "ICR2_ICOG_RELAY"),
+        ("ICOG_VCB",         "ICR2_ICOG_VCB"),
+    ],
+}
+
+# The identifiers the picker offers for MFM.
+MFM_GROUPS: List[str] = list(MFM_BAYS)
+
+# The plant's 1.5 MW ACDB meter belongs to no control room, so it is not in a
+# bay. It is still a real meter and still exported, under its own worksheet,
+# whenever a bay is selected on its own would leave it out - see mfm_bay_sheets.
+MFM_UNGROUPED: List[tuple] = [("1_5MW_ACDB", "1_5MW_ACDB_MFM")]
+
+
+def is_mfm_group(identifier: str) -> bool:
+    """True when the identifier names a control room rather than a table."""
+    return str(identifier or "").upper() in MFM_BAYS
+
+
+def mfm_bay_sheets(groups: List[str]) -> List[tuple]:
+    """[(worksheet name, table)] for the selected control rooms, in bay order.
+
+    One room selected gives that bay's own short names - ACDB, INC1_MFM,
+    OG_VCB and so on. With both selected the names would collide, so each is
+    prefixed with its room; the sheet still says which equipment it is, and no
+    two sheets can be confused.
+    """
+    chosen = [g for g in MFM_GROUPS if g in {str(x).upper() for x in (groups or [])}]
+    prefix = len(chosen) > 1
+    out: List[tuple] = []
+    for room in chosen:
+        for sheet, table in MFM_BAYS[room]:
+            out.append((f"{room}_{sheet}" if prefix else sheet, table))
+    return out
+
+
+def expand_mfm(identifiers: List[str]) -> List[str]:
+    """Replace any control-room identifier with its bay's tables, order kept.
+
+    An identifier that is already a table is passed through, so a caller that
+    still names a meter directly keeps working.
+    """
+    out: List[str] = []
+    for ident in identifiers or []:
+        key = str(ident or "").upper()
+        if key in MFM_BAYS:
+            out.extend(t for _, t in MFM_BAYS[key])
+        elif ident:
+            out.append(ident)
+    seen, unique = set(), []
+    for t in out:
+        if t not in seen:
+            seen.add(t)
+            unique.append(t)
+    return unique
+
+
 def smb_sheets(tables: List[str]) -> List[tuple]:
     """[(worksheet name, table)] for every SMB table, in equipment order.
 

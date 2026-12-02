@@ -116,6 +116,17 @@ class ReportsRepository:
         if not config:
             raise HTTPException(400, detail=f"Unknown type: {equipment_type}")
 
+        # An MFM report covers a control room's whole metering bay - its ACDB and
+        # incomer/outgoing meters with the annunciator, relay and breaker beside
+        # each. So the picker offers the rooms, and each expands to its tables
+        # wherever equipment is resolved (see site.expand_mfm).
+        if equipment_type == "MFM":
+            from app import site
+            return [{"equipment_id": room, "equipment_name": room,
+                     "table_name": site.MFM_BAYS[room][0][1],
+                     "equipment_count": len(site.MFM_BAYS[room])}
+                    for room in site.MFM_GROUPS]
+
         def _display(table: str) -> str:
             # The merged "Tracker" type shows its devices as IS<nn> (IS01…IS24, the
             # zero-padded isolation index from T1_IS1…T1_IS12 / T2_IS13…T2_IS24); the
@@ -150,6 +161,13 @@ class ReportsRepository:
         config = EQUIPMENT_REGISTRY.get(equipment_type)
         if not config:
             raise HTTPException(400, detail=f"Unknown type: {equipment_type}")
+
+        from app import site
+        if equipment_type == "MFM" and site.is_mfm_group(equipment_id):
+            # The bay's union, so "all available columns" means every measurement
+            # the room reports, across its meters and switchgear.
+            return ReportsRepository.get_tag_availability(
+                db, equipment_type, site.expand_mfm([equipment_id]))["tags"]
 
         table     = equipment_id or config["tables"][0]
         reg_tags  = config.get("tags", {})
@@ -196,6 +214,9 @@ class ReportsRepository:
             raise HTTPException(400, detail=f"Unknown type: {equipment_type}")
 
         reg_tags = config.get("tags", {})
+        from app import site
+        if equipment_type == "MFM":
+            equipment_ids = site.expand_mfm(equipment_ids or [])
         ids = [e for e in (equipment_ids or []) if e and _safe_name(e.replace(".", "_"))]
         if not ids:
             ids = [config["tables"][0]]

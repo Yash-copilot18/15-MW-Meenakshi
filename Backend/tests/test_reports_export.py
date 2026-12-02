@@ -352,33 +352,69 @@ def test_live():
               all(isinstance(v, (int, float)) for v in has_counter) and bool(has_counter),
               True)
 
-        # ── The MFM report: one worksheet per meter, MFM only ─────────────────
-        msheets = site.mfm_sheets(mfm)
-        check("one worksheet per meter", len(msheets), len(mfm))
-        check("sheet names are the meter tables",
-              [n for n, _ in msheets], [t for _, t in msheets])
-        check("inside Excel's 31-char limit",
-              max(len(n) for n, _ in msheets) <= 31, True)
-        mreq2 = ReportDataRequest(
-            equipment_type="MFM", equipment_id=has[0], equipment_ids=has,
-            tags=all_tags, from_datetime="2026-11-13T10:00:00",
+        # ── The MFM report: a control room's switchgear bay ───────────────────
+        # ICR1 has two incomers each with its own annunciator, relay and breaker
+        # plus a separate outgoing feeder — 13 tables. ICR2 has one combined
+        # incoming-outgoing feeder, so 5. The asymmetry is the plant's.
+        check("the picker offers the two control rooms", site.MFM_GROUPS, ["ICR1", "ICR2"])
+        check("ICR1 is the thirteen requested worksheets",
+              [n for n, _ in site.MFM_BAYS["ICR1"]],
+              ["ACDB", "INC1_MFM", "INC2_MFM", "OG_MFM", "OG_ANNUNCIATOR", "OG_RELAY",
+               "OG_VCB", "IC1_ANNUNCIATOR", "IC2_ANNUNCIATOR", "IC1_RELAY",
+               "IC2_RELAY", "IC1_VCB", "IC2_VCB"])
+        check("ICR2's bay", [n for n, _ in site.MFM_BAYS["ICR2"]],
+              ["ACDB", "ICOG_MFM", "ICOG_ANNUNCIATOR", "ICOG_RELAY", "ICOG_VCB"])
+        # Every mapped table exists; none was invented or substituted.
+        every = [t for pairs in site.MFM_BAYS.values() for _, t in pairs]
+        real = {r[0] for r in db.execute(_text("SELECT name FROM sys.tables")).fetchall()}
+        check("every bay table exists in the database",
+              sorted(t for t in every if t not in real), [])
+        check("no table serves two sheets", len(set(every)), len(every))
+        check("a room expands to its own tables",
+              site.expand_mfm(["ICR1"]), [t for _, t in site.MFM_BAYS["ICR1"]])
+
+        # Names collide across rooms (both bays have an ACDB), so both selected
+        # must prefix them.
+        both = site.mfm_bay_sheets(["ICR1", "ICR2"])
+        check("both rooms give 18 worksheets", len(both), 18)
+        check("and every name is unique", len({n for n, _ in both}), 18)
+        check("one room keeps the short names",
+              [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:2], ["ACDB", "INC1_MFM"])
+        check("every name is inside Excel's 31-char limit",
+              max(len(n) for n, _ in both) <= 31, True)
+
+        breq = ReportDataRequest(
+            equipment_type="MFM", equipment_id="ICR1", equipment_ids=["ICR1"],
+            tags=["AVERAGE_LINE_VOLTAGE"], from_datetime="2026-11-13T10:00:00",
             to_datetime="2026-11-13T12:00:00", interval="hourly",
             agg_function="avg", page=1, page_size=10000)
-        mdata, mfilename, mreport = w4.build_mfms(mreq2)
-        check("mfm filename", mfilename.startswith("Meenakshi_MFM_Report_")
-              and mfilename.endswith(".xlsx"), True)
-        check("the workbook is MFM only — no category sheets",
-              {"Inverter", "SMB", "IDT"} & {x["name"] for x in mreport["sheets"]}, set())
-        check("every meter has a worksheet", len(mreport["sheets"]), len(mfm))
-        check("the meters not selected carry no rows",
-              sum(x["records"] for x in mreport["sheets"] if not x["selected"]), 0)
-        # A per-meter sheet shows that meter's own columns: the counters appear on
-        # the meters that have them and are simply not columns on the others.
-        by_meter = {x["equipment"]: x for x in mreport["sheets"]}
-        check("the counters are columns on the meters that measure them",
-              all("TOTAL_EXPORT_ENERGY" in by_meter[t]["columns"] for t in has), True)
-        check("and are not columns on the meters that do not",
-              any("TOTAL_EXPORT_ENERGY" in by_meter[t]["columns"] for t in lacks), False)
+        bdata, bfilename, breport = w4.build_mfms(breq)
+        check("mfm filename", bfilename.startswith("Meenakshi_MFM_Report_")
+              and bfilename.endswith(".xlsx"), True)
+        check("thirteen worksheets for ICR1", len(breport["sheets"]), 13)
+        check("MFM only — no category sheet",
+              {"Inverter", "SMB", "IDT"} & {x["name"] for x in breport["sheets"]}, set())
+        check("each worksheet names its own equipment",
+              [x["equipment"] for x in breport["sheets"]],
+              [t for _, t in site.MFM_BAYS["ICR1"]])
+        # No tag selection: a sheet shows everything its equipment measures, and a
+        # relay's six contacts are not a meter's thirty-two channels.
+        cols = {x["name"]: set(x["columns"]) - {"_equipment"} for x in breport["sheets"]}
+        check("the outgoing meter carries its full channel set",
+              len(cols["OG_MFM"]) >= 30, True)
+        check("a relay carries only its own contacts", len(cols["IC1_RELAY"]), 6)
+        check("a breaker carries only its own contacts", len(cols["IC1_VCB"]), 9)
+        check("a meter's channels are not on a relay sheet",
+              "AVERAGE_LINE_VOLTAGE" in cols["IC1_RELAY"], False)
+
+        try:
+            from openpyxl import load_workbook as _lw2
+            import io as _io2
+            bwb = _lw2(_io2.BytesIO(bdata), read_only=True)
+            check("the workbook opens with those thirteen sheets, in order",
+                  bwb.sheetnames, [n for n, _ in site.MFM_BAYS["ICR1"]])
+        except ImportError:
+            skip("mfm workbook read-back", "openpyxl not installed")
 
         # ── Intervals ─────────────────────────────────────────────────────────
         from app.services import intervals as iv

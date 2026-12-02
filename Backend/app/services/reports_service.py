@@ -43,6 +43,20 @@ _COUNT_TTL = 300  # seconds
 _COUNT_WORKERS = 6
 
 
+def _resolve_equipment(equipment_type: str, equipment_ids: List[str]) -> List[str]:
+    """Turn the picker's identifiers into the tables to read.
+
+    For MFM those are control rooms - ICR1, ICR2 - each standing for its whole
+    metering bay, so one selection becomes that bay's meters and switchgear. Any
+    other type, and any identifier that is already a table, passes through
+    unchanged.
+    """
+    if equipment_type == "MFM":
+        from app import site
+        return site.expand_mfm(equipment_ids or [])
+    return list(equipment_ids or [])
+
+
 def _map_tags_to_columns(equipment_type: str, tags: List[str]) -> List[str]:
     """
     Resolve tag labels → real column names ONCE (shared across the batch).
@@ -118,6 +132,7 @@ class ReportsService:
         equipment_ids: List[str],
         progress: Optional[Callable[[int, str], None]] = None,
     ) -> Dict:
+        equipment_ids = _resolve_equipment(req.equipment_type, equipment_ids)
         """
         Load a paginated preview for MANY equipment concurrently (bounded pool),
         merging into a single table with an `_equipment` column.
@@ -344,6 +359,7 @@ class ReportsService:
         page: int, page_size: int,
         progress: Optional[Callable[[int, str], None]] = None,
     ) -> Dict:
+        equipment_ids = _resolve_equipment(req.equipment_type, equipment_ids)
         """
         Return ONE global page of the merged multi-equipment view, ordered by
         (equipment, timestamp): each selected device appears as ONE continuous block
@@ -486,6 +502,15 @@ class ReportsService:
 
         if req.to_datetime <= req.from_datetime:
             raise HTTPException(400, detail="to_datetime must be after from_datetime")
+
+        # A control room is not a table — it is a bay of them. Selecting ICR1 on
+        # its own still arrives here as "one equipment", so it is handed to the
+        # batch path, which reads every table in the bay and merges them.
+        if req.equipment_type == "MFM":
+            from app import site
+            if site.is_mfm_group(req.equipment_id):
+                return ReportsService.get_report_data_batch(
+                    req, site.expand_mfm([req.equipment_id]))
 
         # Same resolver + canonical ordering the batch path uses, so a single-equipment
         # preview and a merged multi-equipment preview return columns in one order.
