@@ -1509,47 +1509,34 @@ export default function Reports() {
           equipment changes, so the panel opens fully selected; Select All / Clear All,
           search and per-tag toggling let the user refine it.
 
-          MFM and IDT are the exceptions. Both are reported per control room, and
-          a room's equipment each measures its own thing, so there is no shared
-          column to choose between. The picker is not shown and every tag is used,
-          so the readings appear on Load Data without anyone picking columns first.
-          Nothing else changes — the same tags are sent. */}
-      <div className="card mb-3">
-        {loadingTags ? (
-          <div className="flex items-center gap-2 py-6 text-ge-text3 text-[12px]">
-            <Spinner size={14} /> Loading tags from database...
-          </div>
-        ) : tagList.length > 0 && BAY_TYPES.includes(eqType) ? (
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[10px] font-semibold text-ge-text3 uppercase tracking-widest">
-                Measurements
-              </div>
-              <div className="text-[12px] text-ge-text2 mt-1">
-                Every measurement of the selected control room is included
-                {eqType === 'MFM'
-                  ? ' — its ACDB and incomer/outgoing meters with the annunciator, '
-                    + 'relay and breaker beside each.'
-                  : '.'}
-                <span className="text-ge-text3">
-                  {' '}Each worksheet carries that equipment&rsquo;s own columns.
-                </span>
-              </div>
+          MFM and IDT show no measurements section at all. Both are reported per
+          control room, and a room's equipment each measures its own thing, so
+          there is nothing to choose between and nothing to say about it. The
+          card is not rendered, rather than rendered empty, so the page closes up
+          and leaves no gap.
+
+          Only the DISPLAY is dropped. Every tag is still loaded and still sent:
+          Load Data, the preview, CSV and Excel are unchanged, which is why the
+          selection state below is untouched. */}
+      {!BAY_TYPES.includes(eqType) && (
+        <div className="card mb-3">
+          {loadingTags ? (
+            <div className="flex items-center gap-2 py-6 text-ge-text3 text-[12px]">
+              <Spinner size={14} /> Loading tags from database...
             </div>
-            <span className="status-pill pill-blue flex-shrink-0">{selected.size} tags</span>
-          </div>
-        ) : tagList.length > 0 ? (
-          <DynamicTagSelector tags={tagList} selected={selected} setSelected={setSelected} />
-        ) : eqType ? (
-          <div className="text-[12px] text-ge-text3 py-4 text-center">
-            {selectedEqIds.size > 0 ? 'No tags found' : 'Select Equipment Identifier to load tags'}
-          </div>
-        ) : (
-          <div className="text-[12px] text-ge-text3 py-4 text-center">
-            Select Equipment Type to see available tags
-          </div>
-        )}
-      </div>
+          ) : tagList.length > 0 ? (
+            <DynamicTagSelector tags={tagList} selected={selected} setSelected={setSelected} />
+          ) : eqType ? (
+            <div className="text-[12px] text-ge-text3 py-4 text-center">
+              {selectedEqIds.size > 0 ? 'No tags found' : 'Select Equipment Identifier to load tags'}
+            </div>
+          ) : (
+            <div className="text-[12px] text-ge-text3 py-4 text-center">
+              Select Equipment Type to see available tags
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Date & Time */}
       <div className="card mb-3">
