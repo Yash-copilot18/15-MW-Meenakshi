@@ -521,10 +521,18 @@ function EquipmentMultiSelect({ eqList, selectedIds, setSelectedIds, disabled, l
 
 // ── Tag Selector ─────────────────────────────────────────────────────────────
 // Interactive tag picker: Select All / Clear All above the list, a working search
-// filter, A→Z sort, and per-tag toggling. Every available tag is auto-selected
-// upstream when equipment changes, so the panel opens fully selected; the user can
-// then refine it. Only fully-available tags are selectable (partial ones are shown
-// greyed + locked). `selected` / `setSelected` are owned by the parent.
+// filter, A→Z sort, and per-tag toggling. Every tag is auto-selected upstream when
+// equipment changes, so the panel opens fully selected; the user can then refine it.
+//
+// EVERY tag is selectable, including one that only some of the selected equipment
+// carries. It used to be locked, which hid the measurements that matter most: the
+// seven MFM meters do not all have the export-energy counters, so selecting all
+// seven greyed out TODAY_, YESTERDAY_ and TOTAL_EXPORT_ENERGY and there was no way
+// to ask for them. A partial tag is safe to select — the backend returns the column
+// for the equipment that has it and lists it under `skipped_tags` for the rest — so
+// the N/M badge is now information, not a lock.
+//
+// `selected` / `setSelected` are owned by the parent.
 function DynamicTagSelector({ tags, selected, setSelected }) {
   const [search,  setSearch]  = useState('')
   const [sortAsc, setSortAsc] = useState(false)
@@ -535,9 +543,10 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
     return map
   }, [tags])
 
+  // "Available" here means present on EVERY selected equipment. A tag on only some
+  // of them is still offered; this only drives the N/M badge and the note below.
   const isAvail = t => t.available !== false
-  const availableCount = useMemo(() => tags.filter(isAvail).length, [tags])
-  const partialCount   = tags.length - availableCount
+  const partialCount = useMemo(() => tags.filter(t => !isAvail(t)).length, [tags])
 
   // Search filters ONLY what's DISPLAYED — it never mutates the full `tags` list, so
   // clearing the search restores every tag (req 8). A→Z is an optional display sort.
@@ -554,8 +563,6 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
   // Toggle one tag (available tags only). Select All / Clear All mirror this exact
   // state, so a bulk select yields a Selected panel identical to picking each by hand.
   const toggle = col => {
-    const tag = tags.find(t => t.column_name === col)
-    if (tag && !isAvail(tag)) return
     setSelected(prev => {
       const next = new Set(prev)
       next.has(col) ? next.delete(col) : next.add(col)
@@ -565,7 +572,7 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
 
   // Select All → EVERY available tag in the FULL list (not just the filtered/visible
   // ones — req 3 & 9). Clear All → none (req 4).
-  const selectAll = () => setSelected(new Set(tags.filter(isAvail).map(t => t.column_name)))
+  const selectAll = () => setSelected(new Set(tags.map(t => t.column_name)))
   const clearAll  = () => setSelected(new Set())
 
   return (
@@ -580,7 +587,7 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
       {/* Select All / Clear All — above the Available list (req 1 & 2). */}
       <div className="flex items-center gap-2 mb-2 flex-wrap">
         <button type="button" className="btn btn-outline btn-sm" onClick={selectAll}
-          disabled={availableCount === 0} title="Select every available tag">
+          disabled={tags.length === 0} title="Select every tag">
           ✓ Select All
         </button>
         <button type="button" className="btn btn-outline btn-sm" onClick={clearAll}
@@ -588,7 +595,7 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
           ✕ Clear All
         </button>
         <span className="ml-auto text-[11px] text-ge-text3 font-mono">
-          {selected.size} of {availableCount} selected
+          {selected.size} of {tags.length} selected
         </span>
       </div>
 
@@ -608,8 +615,9 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
       {partialCount > 0 && (
         <div className="mb-2 text-[11px] text-amber-300 bg-amber-500/5 border border-amber-500/30
                         rounded px-2.5 py-1.5">
-          ⚠ {partialCount} tag{partialCount > 1 ? 's are' : ' is'} not available in every selected
-          equipment (shown greyed with an <span className="font-mono">N/M</span> badge and locked).
+          ⚠ {partialCount} tag{partialCount > 1 ? 's are' : ' is'} not on every selected equipment
+          (<span className="font-mono">N/M</span> badge). They can still be selected — the
+          equipment that has them reports them, and the rest are listed as skipped.
         </div>
       )}
 
@@ -630,11 +638,11 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
                 const isSel = selected.has(tag.column_name)
                 return (
                 <div key={tag.column_name}
-                  onClick={() => avail && toggle(tag.column_name)}
-                  title={avail ? '' : `Available in ${tag.available_in} of ${tag.total} selected equipment`}
-                  className={`flex items-center gap-2 px-2 py-1.5 select-none
-                             border-b border-ge-border last:border-b-0
-                             ${avail ? 'cursor-pointer hover:bg-ge-surface' : 'opacity-50 cursor-not-allowed'}
+                  onClick={() => toggle(tag.column_name)}
+                  title={avail ? '' : `On ${tag.available_in} of ${tag.total} selected equipment — `
+                                      + `selectable; the others will list it as skipped`}
+                  className={`flex items-center gap-2 px-2 py-1.5 select-none cursor-pointer
+                             border-b border-ge-border last:border-b-0 hover:bg-ge-surface
                              ${isSel ? 'bg-ge-blue/10' : ''}`}>
                   <span className="text-[9px] font-mono text-ge-text3 w-5 text-right flex-shrink-0">
                     {tagIndex[tag.column_name]}
@@ -861,7 +869,7 @@ export default function Reports() {
   }, [eqType, eqTypeMeta])
 
   // Load tags with availability across ALL selected equipment. Tags present in
-  // every selection are selectable; partially-available ones are shown locked.
+  // every selection; a partial one is offered too and carries an N/M badge.
   useEffect(() => {
     if (!eqType || selectedEqIds.size === 0) { setTagList([]); setSelected(new Set()); return }
     setLoadingTags(true)
@@ -869,7 +877,10 @@ export default function Reports() {
       .then(data => {
         const tags = Array.isArray(data?.tags) ? data.tags : []
         setTagList(tags)
-        const available = tags.filter(t => t.available !== false).map(t => t.column_name)
+        // EVERY tag, including one only some equipment carries: the report shows
+        // the column where it exists and reports it as skipped where it does not,
+        // which is more useful than omitting the column from the whole report.
+        const available = tags.map(t => t.column_name)
         // Restoring a saved report → reselect exactly the saved tags that are still
         // available; otherwise auto-select EVERY available tag (the default behaviour:
         // the union of all fully-available columns across the selected equipment,

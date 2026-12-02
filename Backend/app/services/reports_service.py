@@ -177,15 +177,13 @@ class ReportsService:
                 if progress:
                     progress(int(done / total * 100), f"Loaded {done}/{total} equipment")
 
-        # Merge in the caller's original order. Prefer a base column set from an
-        # equipment that had all tags available.
-        merged_rows, skipped_groups, base_cols = [], [], None
+        # Merge in the caller's original order.
+        merged_rows, skipped_groups, present = [], [], set()
         for eid in ids:
             r = results.get(eid)
             if not r:
                 continue
-            if base_cols is None or not r.get("skipped_tags"):
-                base_cols = r.get("columns") or base_cols
+            present.update(c for c in (r.get("columns") or []) if c != "timestamp")
             for row in r.get("rows", []):
                 merged_rows.append({"_equipment": eid, **row})
             if r.get("skipped_tags"):
@@ -193,9 +191,29 @@ class ReportsService:
 
         failed = [{"id": eid, "error": errors[eid]} for eid in ids if eid in errors]
 
-        # Full column set — every selected tag (no display truncation). base_cols is
-        # [timestamp, <tag cols…>]; the merged table prefixes an `_equipment` column.
-        display_columns = ["_equipment"] + (base_cols or ["timestamp"])
+        # The column set is the UNION of what the selected equipment returned, in
+        # the requested tag order.
+        #
+        # It used to be one equipment's set - whichever came first with no skipped
+        # tags - which silently dropped any tag the equipment it picked did not
+        # have. On the seven MFM meters that hid the export-energy counters:
+        # TODAY_, YESTERDAY_ and TOTAL_EXPORT_ENERGY exist on the four incomer/
+        # outgoing meters but not on the three ACDB meters, so selecting all seven
+        # produced a table with no energy columns at all, whatever was ticked.
+        # A tag no selected equipment has is still left out, and the per-equipment
+        # `skipped_tags` below say which meters do not report which column.
+        display_columns = (["_equipment", "timestamp"]
+                           + [c for c in column_names if c in present])
+
+        # Every row carries every column in that set, None where the equipment has
+        # no such measurement. Without this the key is simply absent for a meter
+        # that lacks the column, so a row does not match the `columns` the same
+        # response promises and a client indexing it raises instead of reading a
+        # missing value. None renders as an em dash; it is never zero.
+        fill = [c for c in display_columns if c not in ("_equipment", "timestamp")]
+        for row in merged_rows:
+            for col in fill:
+                row.setdefault(col, None)
 
         logger.info(
             "Batch load | type=%s | equipment=%d (ok=%d, failed=%d) | tags=%d | "
@@ -404,11 +422,16 @@ class ReportsService:
                     db.close()
 
             dev_maps: Dict[int, Dict[str, dict]] = {}
+            present: set = set()
             with ThreadPoolExecutor(max_workers=_BATCH_WORKERS) as ex:
                 for o, r in ex.map(fetch_window, dev_page_ts.keys()):
-                    if columns is None and r.get("columns"):
-                        columns = r["columns"]
+                    present.update(c for c in (r.get("columns") or []) if c != "timestamp")
                     dev_maps[o] = {row["timestamp"]: row for row in r.get("rows", [])}
+
+            # The union, in the requested order — see get_report_data_batch: taking
+            # one device's set dropped every tag that device happened not to have.
+            if present:
+                columns = ["timestamp"] + [c for c in column_names if c in present]
 
             tag_cols = (columns or ["timestamp"])[1:]
             for ts, o in pairs:

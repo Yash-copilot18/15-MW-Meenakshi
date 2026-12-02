@@ -311,6 +311,47 @@ def test_live():
         except ImportError:
             skip("metadata band", "openpyxl not installed")
 
+        # ── A tag only SOME selected equipment carries ────────────────────────
+        # The seven MFM meters do not all have the export-energy counters: they are
+        # on the four incomer/outgoing meters and absent from the three ACDB ones.
+        # A merged table must take the UNION of what the equipment returned, or
+        # those columns vanish from the report however they were selected.
+        from app.services.reports_service import ReportsService
+        mfm = list((EQUIPMENT_REGISTRY.get("MFM") or {}).get("tables") or [])
+        check("seven energy meters", len(mfm), 7)
+        has = [t for t in mfm if "TOTAL_EXPORT_ENERGY" in schema_cache.get_data_columns(db, t)]
+        lacks = [t for t in mfm if t not in has]
+        check("some meters have the export counters and some do not",
+              (len(has) > 0, len(lacks) > 0), (True, True))
+
+        energy = ["TODAY_EXPORT_ENERGY", "YESTERDAY_EXPORT_ENERGY", "TOTAL_EXPORT_ENERGY"]
+        all_tags = sorted({c for t in mfm for c in schema_cache.get_data_columns(db, t)})
+        # Ordered so a meter WITHOUT the counters comes first — the old code took
+        # the first equipment's column set and so dropped them.
+        ordered = lacks + has
+        mreq = ReportDataRequest(
+            equipment_type="MFM", equipment_id=ordered[0], equipment_ids=ordered,
+            tags=all_tags, from_datetime="2026-11-13T10:00:00",
+            to_datetime="2026-11-13T12:00:00", interval="hourly", agg_function="avg",
+            page=1, page_size=10000)
+        batch = ReportsService.get_report_data_batch(mreq, ordered)
+        check("every energy column survives the merge",
+              [c for c in energy if c in batch["columns"]], energy)
+        check("the merged table keeps the requested tag order",
+              [c for c in batch["columns"] if c in all_tags],
+              [c for c in all_tags if c in batch["columns"]])
+        check("the meters without them are reported as skipped, not silently dropped",
+              sorted(g["id"] for g in batch.get("skipped_groups") or []), sorted(lacks))
+        # A meter that lacks the column must read as missing, never as zero.
+        no_counter = {r["TOTAL_EXPORT_ENERGY"] for r in batch["rows"]
+                      if r["_equipment"] in lacks}
+        check("a meter without the column reports it as missing", no_counter, {None})
+        has_counter = [r["TOTAL_EXPORT_ENERGY"] for r in batch["rows"]
+                       if r["_equipment"] in has]
+        check("the meters that have it report numbers",
+              all(isinstance(v, (int, float)) for v in has_counter) and bool(has_counter),
+              True)
+
         # ── Intervals ─────────────────────────────────────────────────────────
         from app.services import intervals as iv
         from app.repositories.reports_repository import ReportsRepository
