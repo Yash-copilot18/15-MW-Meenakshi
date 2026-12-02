@@ -457,7 +457,13 @@ def get_merged_page(req: ReportDataRequest):
 
 # ── Export CSV ────────────────────────────────────────────────────────────────
 @router.post("/export/csv")
-def export_csv(req: ReportDataRequest, db: Session = Depends(get_db)):
+def export_csv(req: ReportDataRequest,
+               save_only: bool = Query(
+                   default=False,
+                   description="Store the CSV and return JSON about it instead of "
+                               "streaming the file back. Used by the Reports page, "
+                               "which no longer downloads a copy to the browser."),
+               db: Session = Depends(get_db)):
     t0 = time.perf_counter()
     if not (req.tags or []):
         raise HTTPException(400, detail="Select at least one measurement tag.")
@@ -501,6 +507,21 @@ def export_csv(req: ReportDataRequest, db: Session = Depends(get_db)):
     except report_store.ReportStorageError as exc:
         store_error = str(exc)
         logger.error("CSV export could not be stored: %s", exc)
+
+    if save_only:
+        # Nothing is streamed back. A copy that could not be stored is a failure
+        # here, not a warning: with no download either, there would be no file at
+        # all, and the caller must not report success.
+        if store_error:
+            raise HTTPException(507, detail=store_error)
+        return {
+            "filename":  saved_name,
+            "path":      saved_path,
+            "folder":    os.path.basename(os.path.dirname(saved_path)),
+            "directory": os.path.dirname(saved_path),
+            "bytes":     len(csv_bytes),
+            "rows":      len(rows),
+        }
 
     headers = {
         "Content-Disposition": f"attachment; filename={filename}",
@@ -724,6 +745,11 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
     return {
         "filename":     stored_name,
         "path":         path,
+        # The folder's own name, so a message about where the report went can be
+        # built from what actually happened rather than written out in the UI and
+        # left to drift when the folder is renamed.
+        "folder":       os.path.basename(os.path.dirname(path)),
+        "directory":    os.path.dirname(path),
         "bytes":        written,
         "layout":       report.get("layout", "category"),
         "category":     "Inverter" if inverter_layout else (req.equipment_type or ""),

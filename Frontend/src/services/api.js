@@ -185,22 +185,13 @@ export const fetchStoredReport = (kind, filename) =>
 export const listStoredReports = (kind = 'excel', limit = 50) =>
   api.get('/api/v1/reports-v2/export/files', { params: { kind, limit } })
 
-// CSV export, keeping the RESPONSE HEADERS. The shared instance's interceptor
-// returns only `res.data`, which would throw away X-Report-Filename / X-Report-Path
-// — the very thing that says where the backend stored the copy. So this one call
-// goes through a bare axios instance and returns { blob, filename, path, error }.
-const rawApi = axios.create({ baseURL: api.defaults.baseURL, timeout: EXPORT_TIMEOUT })
-
-export const exportReportCSVStored = async (payload) => {
-  const res = await rawApi.post('/api/v1/reports-v2/export/csv', payload,
-                                { responseType: 'blob' })
-  return {
-    blob:     res.data,
-    filename: res.headers['x-report-filename'] || '',
-    path:     res.headers['x-report-path'] || '',
-    error:    res.headers['x-report-store-error'] || '',
-  }
-}
+// CSV export that only STORES the file. `save_only` makes the backend write the
+// CSV into the reports folder and answer with JSON about it, instead of streaming
+// the bytes back — the Reports page does not download a copy, so there is no
+// reason to transfer a file nobody reads. Returns { filename, path, folder, rows }.
+export const exportReportCSVStored = (payload) =>
+  api.post('/api/v1/reports-v2/export/csv', payload,
+           { params: { save_only: true }, timeout: EXPORT_TIMEOUT })
 
 export const fetchReportSummary = (payload) =>
   api.post('/api/v1/reports-v2/summary', payload)

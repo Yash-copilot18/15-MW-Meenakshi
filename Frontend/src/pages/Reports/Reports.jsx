@@ -22,7 +22,6 @@ import {
   exportProgressUrl,
   exportReportWorkbook,
   exportReportCSVStored,
-  storedReportUrl,
   createSavedReport,
   fetchSavedReportCapacity,
   fetchDataRange,
@@ -1250,15 +1249,6 @@ export default function Reports() {
     finally { setLoadingData(false) }
   }
 
-  // Trigger a browser download from a Blob (anchor in DOM, deferred revoke).
-  const saveBlob = (blob, filename) => {
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url; a.download = filename; a.style.display = 'none'
-    document.body.appendChild(a); a.click(); document.body.removeChild(a)
-    setTimeout(() => URL.revokeObjectURL(url), 1500)
-  }
-
   // Clean up any open SSE connections on unmount.
   useEffect(() => () => {
     if (esRef.current) esRef.current.close()
@@ -1266,24 +1256,22 @@ export default function Reports() {
   }, [])
 
   // ── CSV ───────────────────────────────────────────────────────────────────────
-  // The backend keeps a copy under reports/csv/ and names it in the response
-  // headers; the browser still gets the same bytes as a download.
+  // The backend writes the CSV into the reports folder and answers with JSON
+  // about it. Nothing is downloaded to the browser and no copy is made anywhere
+  // else, so the file on the server is the only file.
   const handleExportCSV = async () => {
     if (!eqType || selectedEqIds.size === 0) return showToast('Select equipment first')
     if (selected.size === 0) return showToast('Select at least one tag')
     setLoadingExport(true); setExportLabel('CSV')
     try {
-      const { blob, filename, path, error } = await exportReportCSVStored(buildPayload(1, 10000))
-      if (!(blob instanceof Blob) || blob.size === 0) throw new Error('Empty file received from server')
-      const localName = filename || `${trackerDisplayName(primaryEqId)}_Report_${todayDMY()}.csv`
-      saveBlob(blob, localName)
-      // The backend keeps its own copy under reports/csv/. Where it put it is not
-      // shown on the page; a copy it could NOT keep still is, because the download
-      // worked but the promise of a durable file did not.
-      if (path) console.log(`[Export] CSV stored as ${filename}`)
-      showToast(error ? `CSV downloaded, but not saved on the server: ${error}`
-                      : 'CSV exported successfully.',
-                error ? 'error' : 'success')
+      const info = await exportReportCSVStored(buildPayload(1, 10000))
+      // A storage failure is a 507 and lands in catch; reaching here without a
+      // filename would still mean nothing was written, so it is not a success.
+      if (!info?.filename) throw new Error('The server returned no stored filename')
+      console.log(`[Export] CSV stored as ${info.filename}`, info.path)
+      // The folder is named by the server, not written out here, so the message
+      // cannot drift from where the file actually went.
+      showToast(`CSV report saved successfully in ${info.folder || 'the reports folder'}.`)
     } catch (e) {
       console.error('[Export] CSV failed:', e)
       showToast(`CSV failed: ${e.message}`, 'error')
@@ -1304,29 +1292,25 @@ export default function Reports() {
     try {
       const payload = { ...buildPayload(1, 10000), include_all_types: includeAllTypes }
       const info = await exportReportWorkbook(payload)
+      // The backend writes the workbook before it answers and checks its size on
+      // disk, so a filename here means the file exists. No copy is fetched to the
+      // browser: the file in the reports folder is the only one.
       if (!info?.filename) throw new Error('The server returned no stored filename')
 
-      // Fetch the stored workbook and hand it to the browser.
-      const res = await fetch(storedReportUrl('excel', info.filename))
-      if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`)
-      const blob = await res.blob()
-      if (blob.size === 0) throw new Error('Stored workbook is empty')
-      saveBlob(blob, info.filename)
-
-      // Where the backend stored it is deliberately not shown on the page. The
-      // per-sheet counts, the duplicate total, the path and any per-equipment
-      // error go to the console, so a support question can still be answered
-      // without putting a server path in front of the user.
+      // Where it went, the per-sheet counts, the duplicate total and any
+      // per-equipment error go to the console, so a support question can still be
+      // answered without putting a server path in front of the user.
       const filled = (info.sheets || []).filter(sh => sh.records > 0)
-      console.log(`[Export] workbook ${info.filename} — ${(blob.size / 1024).toFixed(1)} KB in `
+      console.log(`[Export] workbook ${info.filename} — ${(info.bytes / 1024).toFixed(1)} KB in `
                 + `${((performance.now() - t0) / 1000).toFixed(1)}s`, info.path, info.sheets)
       if (info.quality) console.log('[Export] data quality:', info.quality)
       if (info.errors?.length) console.warn('[Export] per-equipment errors:', info.errors)
       // An export that returned nothing is not reported as a plain success: the
       // four worksheets exist but carry no readings, and the user should know.
+      const where = info.folder || 'the reports folder'
       showToast(filled.length
-        ? 'Excel exported successfully.'
-        : 'Excel exported — no records in the selected range.')
+        ? `Excel report saved successfully in ${where}.`
+        : `Excel report saved in ${where} — no records in the selected range.`)
       if (info.truncated?.length) {
         showToast(`Row cap reached on: ${info.truncated.join(', ')}. Narrow the range or widen the interval.`,
                   'error')
