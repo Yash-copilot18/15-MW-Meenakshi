@@ -317,6 +317,7 @@ def test_live():
         # A merged table must take the UNION of what the equipment returned, or
         # those columns vanish from the report however they were selected.
         from app.services.reports_service import ReportsService
+        from app.repositories.reports_repository import ReportsRepository
         mfm = list((EQUIPMENT_REGISTRY.get("MFM") or {}).get("tables") or [])
         check("seven energy meters", len(mfm), 7)
         has = [t for t in mfm if "TOTAL_EXPORT_ENERGY" in schema_cache.get_data_columns(db, t)]
@@ -382,6 +383,18 @@ def test_live():
               [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:2], ["ACDB", "INC1_MFM"])
         check("every name is inside Excel's 31-char limit",
               max(len(n) for n, _ in both) <= 31, True)
+
+        # The picker's rows must carry the same keys every other type returns:
+        # `display_name` is what it renders, and naming it anything else left the
+        # field undefined and the list fell back to the row number.
+        listing = ReportsRepository.get_equipment_list(db, "MFM")
+        check("the picker lists the two rooms",
+              [e["equipment_id"] for e in listing], ["ICR1", "ICR2"])
+        check("each row carries a display name, not a number",
+              [e.get("display_name") for e in listing], ["ICR1", "ICR2"])
+        check("the rows have the same keys as every other type",
+              all({"equipment_id", "display_name", "table_name"} <= set(e)
+                  for e in listing), True)
 
         breq = ReportDataRequest(
             equipment_type="MFM", equipment_id="ICR1", equipment_ids=["ICR1"],

@@ -122,8 +122,13 @@ class ReportsRepository:
         # wherever equipment is resolved (see site.expand_mfm).
         if equipment_type == "MFM":
             from app import site
-            return [{"equipment_id": room, "equipment_name": room,
-                     "table_name": site.MFM_BAYS[room][0][1],
+            # Same keys every other type returns. `display_name` is what the picker
+            # renders; naming it `equipment_name` here left that field undefined and
+            # the list fell back to the row number, so the checkboxes read "1" and
+            # "2" instead of ICR1 and ICR2.
+            return [{"equipment_id":    room,
+                     "display_name":    room,
+                     "table_name":      site.MFM_BAYS[room][0][1],
                      "equipment_count": len(site.MFM_BAYS[room])}
                     for room in site.MFM_GROUPS]
 
