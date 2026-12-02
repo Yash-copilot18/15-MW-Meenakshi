@@ -316,17 +316,17 @@ def test_live():
         from app.repositories.reports_repository import ReportsRepository
         import datetime as _dt
 
-        check("the four offered intervals are labelled plainly",
-              [iv.interval_label(k) for k in ("1min", "15min", "30min", "hourly")],
-              ["1 Minute", "15 Minutes", "30 Minutes", "Hourly"])
+        check("the five offered intervals are labelled plainly",
+              [iv.interval_label(k) for k in ("1min", "5min", "15min", "30min", "hourly")],
+              ["1 Minute", "5 Minutes", "15 Minutes", "30 Minutes", "Hourly"])
         # A label goes into a CSV metadata cell written as "label: value", so a
         # comma there makes the cell quoted and the line stop starting with its
         # own label.
-        for k in ("1min", "15min", "30min", "hourly"):
+        for k in ("1min", "5min", "15min", "30min", "hourly"):
             check(f"{k} label has no comma", "," in iv.interval_label(k), False)
         check("1 Minute is instant, the rest are aggregated",
-              [iv.is_instant(k) for k in ("1min", "15min", "30min", "hourly")],
-              [True, False, False, False])
+              [iv.is_instant(k) for k in ("1min", "5min", "15min", "30min", "hourly")],
+              [True, False, False, False, False])
         check("1 Minute reports no aggregation",
               iv.agg_label("1min", "avg"), "Not applicable (instant data)")
 
@@ -368,6 +368,23 @@ def test_live():
             check(f"{key:%H:%M} is the average of its {len(vals)} minutes",
                   round(sum(vals) / len(vals), 4) if vals else None, r["AC_POWER"])
 
+        q5 = _fetch("5min", "2026-11-13 10:00:00", "2026-11-13 11:00:00")
+        check("5 Minutes returns twelve blocks for an hour", len(q5), 12)
+        check("blocks start on multiples of five",
+              [int(r["timestamp"][14:16]) % 5 for r in q5], [0] * 12)
+        blocks5 = {}
+        for ts, v in mins:
+            if v is None:
+                continue
+            blocks5.setdefault(ts.replace(minute=(ts.minute // 5) * 5, second=0,
+                                          microsecond=0), []).append(v)
+        bad5 = [r["timestamp"] for r in q5
+                if round(sum(blocks5[_dt.datetime.fromisoformat(
+                    r["timestamp"].replace("T", " ")[:19])]) /
+                    len(blocks5[_dt.datetime.fromisoformat(
+                        r["timestamp"].replace("T", " ")[:19])]), 4) != r["AC_POWER"]]
+        check("every 5-minute row is the average of its block", bad5, [])
+
         # Deduplication must come BEFORE the average, not only before a SUM. On
         # 14/11 06:45-07:00 the retransmitted poll at 06:53 is a blank snapshot
         # reading 0; counting it pulled the block average down 6.7%.
@@ -394,6 +411,9 @@ def test_live():
         check("Hourly returns one block", len(q60), 1)
         check("the hour is the mean of its two halves",
               round(sum(r["AC_POWER"] for r in q30) / 2, 3),
+              round(q60[0]["AC_POWER"], 3))
+        check("the hour is also the mean of its twelve 5-minute blocks",
+              round(sum(r["AC_POWER"] for r in q5) / len(q5), 3),
               round(q60[0]["AC_POWER"], 3))
 
         # ── The SMB report: sixty worksheets, one per combiner box ────────────
