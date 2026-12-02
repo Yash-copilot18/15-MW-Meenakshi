@@ -305,9 +305,8 @@ def test_live():
                                 if isinstance(ms.cell(r, c).value, str)
                                 and ms.cell(r, c).value.strip() in gone})
                 check(f"{sheet_name}: removed fields absent", stray, [])
-            check("the plant title is still at A1",
-                  mwb["ICR1_Inverter_1"].cell(1, 1).value,
-                  f"{site.SITE_NAME} - Solar Monitoring")
+            check("A1 is the plant name and nothing else",
+                  mwb["ICR1_Inverter_1"].cell(1, 1).value, site.SITE_NAME)
         except ImportError:
             skip("metadata band", "openpyxl not installed")
 

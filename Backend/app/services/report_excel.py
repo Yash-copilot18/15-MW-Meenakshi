@@ -40,11 +40,12 @@ logger = logging.getLogger(__name__)
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-# The title written at A1 of every worksheet. Taken from the site identity rather
-# than written out, so one installation cannot ship another plant's name on its
-# reports - which is exactly what happened before this line.
+# The title written at A1 of every worksheet: the plant's name and nothing else.
+# Taken from the site identity rather than written out, so one installation
+# cannot ship another plant's name on its reports - which is exactly what
+# happened before this line.
 from app import site as _site
-COMPANY_TITLE = f"{_site.SITE_NAME} - Solar Monitoring"
+COMPANY_TITLE = _site.SITE_NAME
 
 _MAX_ROWS      = 10_000     # per-sheet row cap (bounds memory / matches preview export)
 _FETCH_WORKERS = 5          # concurrent equipment fetches

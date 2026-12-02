@@ -63,6 +63,27 @@ NO_RECORDS   = ("No data available — {type} returned no records for "
                 "{frm} to {to}.")
 
 
+def _meta_block(group, equipment, req, interval_label, agg_label, generated_at):
+    """The metadata rows at the top of EVERY worksheet, in this order.
+
+    Seven fields and no more. The plant is already named in the title at A1, so
+    Plant and Location would repeat it; record counts and duplicate statistics
+    are not part of the report an engineer reads and travel in the API response
+    instead. Every layout calls this, so the four report types cannot drift
+    apart - they had, with the inverter sheets on seven fields and the rest on
+    nine or fourteen.
+    """
+    return [
+        ("Equipment Group", group),
+        ("Equipment",       equipment),
+        ("From",            _fmt_dt(req.from_datetime)),
+        ("To",              _fmt_dt(req.to_datetime)),
+        ("Interval",        interval_label),
+        ("Aggregation",     agg_label),
+        ("Generated",       generated_at.strftime("%d/%m/%Y %H:%M:%S")),
+    ]
+
+
 def _fmt_dt(dt) -> str:
     try:
         return dt.strftime("%d/%m/%Y %H:%M:%S")
@@ -217,26 +238,9 @@ def build(req, include_all_types: bool = False,
         all_quality.extend(qualities)
         q = data_quality.combine(qualities) if qualities else None
 
-        meta_fields = [
-            ("Plant",              site.SITE_NAME),
-            ("Location",           site.SITE_LOCATION),
-            ("Equipment Category", sheet),
-            ("Equipment",          ", ".join(sel["ids"]) if sel["ids"] else "Not selected"),
-            ("From",               _fmt_dt(req.from_datetime)),
-            ("To",                 _fmt_dt(req.to_datetime)),
-            ("Interval",           interval_label),
-            ("Aggregation",        agg_label),
-            ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
-            ("Records",            f"{len(rows):,}"),
-        ]
-        if q:
-            meta_fields += [
-                ("Source Records",      f"{q['source_records']:,}"),
-                ("Unique Measurements", f"{q['unique_records']:,}"),
-                ("Duplicates Removed",  f"{q['duplicate_records']:,} "
-                                        f"({q['duplicate_pct']:.4f}%)"),
-                ("Conflicts Flagged",   f"{q['conflicting_groups']:,}"),
-            ]
+        meta_fields = _meta_block(
+            sheet, ", ".join(sel["ids"]) if sel["ids"] else "Not selected",
+            req, interval_label, agg_label, generated_at)
 
         header = {
             "subtitle": f"{sheet} — Data Report",
@@ -408,15 +412,8 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
         # `report_excel.write_report_sheet` derives the header row from the length
         # of this list, so shortening it moves the table up rather than leaving a
         # gap.
-        meta_fields = [
-            ("Equipment Group", "Inverter"),
-            ("Equipment",       table),
-            ("From",            _fmt_dt(req.from_datetime)),
-            ("To",              _fmt_dt(req.to_datetime)),
-            ("Interval",        interval_label),
-            ("Aggregation",     agg_label),
-            ("Generated",       generated_at.strftime("%d/%m/%Y %H:%M:%S")),
-        ]
+        meta_fields = _meta_block("Inverter", table, req, interval_label,
+                                  agg_label, generated_at)
 
         message = (INVERTER_NO_RECORDS if is_selected else INVERTER_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
@@ -578,17 +575,8 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
         if quality:
             all_quality.append(quality)
 
-        meta_fields = [
-            ("Plant",              site.SITE_NAME),
-            ("Location",           site.SITE_LOCATION),
-            ("Equipment Category", "SMB"),
-            ("Equipment",          table),
-            ("From",               _fmt_dt(req.from_datetime)),
-            ("To",                 _fmt_dt(req.to_datetime)),
-            ("Interval",           interval_label),
-            ("Aggregation",        agg_label),
-            ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
-        ]
+        meta_fields = _meta_block("SMB", table, req, interval_label,
+                                  agg_label, generated_at)
 
         message = (SMB_NO_RECORDS if is_selected else SMB_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
@@ -783,17 +771,8 @@ def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
         if quality:
             all_quality.append(quality)
 
-        meta_fields = [
-            ("Plant",              site.SITE_NAME),
-            ("Location",           site.SITE_LOCATION),
-            ("Equipment Category", eq_type),
-            ("Equipment",          table),
-            ("From",               _fmt_dt(req.from_datetime)),
-            ("To",                 _fmt_dt(req.to_datetime)),
-            ("Interval",           interval_label),
-            ("Aggregation",        agg_label),
-            ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
-        ]
+        meta_fields = _meta_block(eq_type, table, req, interval_label,
+                                  agg_label, generated_at)
 
         message = (BAY_NO_RECORDS if is_selected else BAY_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
