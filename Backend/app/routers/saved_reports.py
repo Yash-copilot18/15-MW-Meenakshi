@@ -38,7 +38,7 @@ router = APIRouter(prefix="/saved-reports", tags=["Saved Reports"])
 MAX_SAVED = int(os.getenv("MAX_SAVED_REPORTS", "50"))
 
 _LOCK = threading.Lock()
-_FILE = "saved_reports.json"
+_FILE = report_store.SAVED_FILE
 
 
 class SavedReportIn(BaseModel):
@@ -54,10 +54,11 @@ class SavedReportIn(BaseModel):
 
 
 def _path() -> str:
-    # Lives beside excel/ and csv/ under the same configurable root.
-    root = report_store.root()
-    os.makedirs(root, exist_ok=True)
-    return os.path.join(root, _FILE)
+    # Beside the generated reports, in the same configurable folder. Going
+    # through report_store.subdir means the folder is created and the sidecar is
+    # carried over from a previous storage location by the same code the exports
+    # use — there is no second notion of where reports live.
+    return os.path.join(report_store.subdir(report_store.KIND_EXCEL), _FILE)
 
 
 def _load() -> List[dict]:

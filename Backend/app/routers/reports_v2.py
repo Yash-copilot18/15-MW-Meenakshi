@@ -490,7 +490,7 @@ def export_csv(req: ReportDataRequest, db: Session = Depends(get_db)):
         stored = report_store.build_name(
             f"Meenakshi_{_safe_part(display_equipment_id(req.equipment_type, req.equipment_id))}_Report",
             "csv")
-        saved_path = report_store.save(report_store.CSV_DIR, stored, csv_bytes)
+        saved_path = report_store.save(report_store.KIND_CSV, stored, csv_bytes)
         saved_name = os.path.basename(saved_path)
         report_store.record(saved_name, {
             "category": req.equipment_type or "",
@@ -691,7 +691,7 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
         data, filename, report = workbook_four_sheet.build(req, bool(req.include_all_types))
 
     try:
-        path = report_store.save(report_store.EXCEL_DIR, filename, data)
+        path = report_store.save(report_store.KIND_EXCEL, filename, data)
     except report_store.ReportStorageError as exc:
         # The workbook built but could not be kept. That is a real failure for a
         # feature whose point is durable storage, so it is reported as one, and
@@ -739,16 +739,14 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
     }
 
 
-# The URL says "excel" or "csv"; the store calls the Excel location ".", because
-# a workbook sits in the reports folder itself. One place translates between them.
-_KINDS = {"excel": report_store.EXCEL_DIR, "csv": report_store.CSV_DIR}
-
-
 @router.get("/export/file/{kind}/{filename}", summary="Download a stored report")
 def export_stored_file(kind: str, filename: str):
-    """Stream a previously generated report straight off disk."""
-    kind = _KINDS.get(kind, kind)
-    if kind not in (report_store.EXCEL_DIR, report_store.CSV_DIR):
+    """Stream a previously generated report straight off disk.
+
+    Workbooks and CSVs share one folder, so `kind` only decides which extension
+    is expected and which media type the response carries.
+    """
+    if kind not in report_store.KINDS:
         raise HTTPException(404, detail="Unknown report kind")
     try:
         path = report_store.resolve(kind, filename)
@@ -758,7 +756,7 @@ def export_stored_file(kind: str, filename: str):
         raise HTTPException(507, detail=str(exc)) from exc
 
     media = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-             if kind == report_store.EXCEL_DIR else "text/csv; charset=utf-8")
+             if kind == report_store.KIND_EXCEL else "text/csv; charset=utf-8")
     name = os.path.basename(path)
 
     def _stream():
@@ -779,16 +777,15 @@ def export_stored_file(kind: str, filename: str):
 
 
 @router.get("/export/files", summary="Reports already generated and kept on disk")
-def export_files(kind: str = Query(default="excel"),
+def export_files(kind: str = Query(default=report_store.KIND_EXCEL),
                  limit: int = Query(default=50, ge=1, le=500)):
-    kind = _KINDS.get(kind, kind)
-    if kind not in (report_store.EXCEL_DIR, report_store.CSV_DIR):
+    if kind not in report_store.KINDS:
         raise HTTPException(404, detail="Unknown report kind")
     files = report_store.listing(kind, limit)
     for f in files:
         f["download_url"] = f"/api/v1/reports-v2/export/file/{kind}/{f['filename']}"
     return {
-        "kind":      "excel" if kind == report_store.EXCEL_DIR else kind,
+        "kind":      kind,
         "directory": report_store.subdir(kind),
         "count":     len(files),
         "files":     files,

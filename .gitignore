@@ -10,3 +10,6 @@ __pycache__/
 # Generated reports (Excel / CSV) and saved report configurations.
 # These are output, kept on disk so they survive a restart - not source.
 reports/
+
+# Generated reports now live in a top-level folder of their own.
+15 MW Meenakshi Reports/

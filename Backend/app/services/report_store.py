@@ -2,52 +2,64 @@
 """
 On-disk storage for generated reports.
 
-Every workbook and CSV the Reports module produces is written under one root and
-kept there, so a report survives a backend restart and can be downloaded again
-later:
+Everything the Reports module produces is written to ONE flat folder at the top
+of the project, so opening the project in File Explorer shows the reports
+without a further click:
 
-    <root>/Meenakshi_Inverter_Report_2026-12-02_10-15-00.xlsx
-    <root>/csv/Meenakshi_Inverter_Report_2026-12-02_10-15-00.csv
+    <project-root>/15 MW Meenakshi Reports/
+        Meenakshi_Inverter_Report_2026-12-02_11-08-38.xlsx
+        Meenakshi_ICR1_INVERTER1_Report_2026-12-02_11-08-45.csv
+        report_index.json
+        saved_reports.json
 
-Workbooks sit directly in the reports folder, so opening the project in File
-Explorer shows them without a further click. CSVs keep their own subfolder.
-`LEGACY_EXCEL_DIR` is still searched when listing and downloading, so workbooks
-written before that layout are not orphaned.
+Workbooks and CSVs sit side by side; there are no per-format and no
+per-equipment subfolders. `REPORT_STORAGE_DIR` overrides the location, and the
+default is derived from this file's own path, so it resolves the same whatever
+directory the backend was started from.
 
-The root is `REPORT_STORAGE_DIR` when set, otherwise `<repo>/reports`. It is
-never a temp directory: a temp path would be cleared by the OS, which is exactly
+It is never a temp directory: a temp path would be cleared by the OS, which is
 the failure this module exists to prevent.
 
-Nothing here ever overwrites. `unique_path` stamps the name to the second and, if
-that name is somehow taken (two exports inside the same second), appends `_2`,
-`_3`, … until the name is free; the file is then created with O_EXCL so two
-threads racing on the same name cannot both win.
+Nothing here ever overwrites. `unique_path` stamps the name to the second and,
+if that name is somehow taken, appends `_2`, `_3`, … until it is free; the file
+is then created with O_EXCL so two threads racing on one name cannot both win.
+
+Reports written before this layout are still found. `LEGACY_DIRS` lists the
+folders earlier versions wrote to - `reports/`, `reports/excel/`, `reports/csv/`
+- and they are searched when listing and downloading. They are READ only;
+nothing new is ever written there, and nothing in them is moved or deleted.
 """
 
 import json
 import os
 import re
 import logging
+import shutil
 import threading
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-# The "kind" of a stored report, as the API names it. EXCEL_DIR is "." because a
-# workbook sits in the reports folder itself; CSVs go one level down.
-EXCEL_DIR = "."
-CSV_DIR   = "csv"
+# The folder reports go in, under the project root.
+STORAGE_DIRNAME = "15 MW Meenakshi Reports"
 
-# Where workbooks used to go. Read, never written: a report generated before the
-# layout changed must still appear in the listing and still download.
-LEGACY_EXCEL_DIR = "excel"
+# Logical kinds, as the API names them. Both land in the SAME directory; the kind
+# only says which extension a listing filters on and which media type a download
+# is served as.
+KIND_EXCEL = "excel"
+KIND_CSV   = "csv"
+KINDS = (KIND_EXCEL, KIND_CSV)
 
-# Sidecar index: what a filename alone cannot say - the equipment category, the
-# reporting period and the row count. Written when a report is generated, read
-# when the listing is built. A file with no entry is still listed, from the
-# filesystem, with those fields left empty; nothing is invented for it.
+# Kept as aliases so existing callers and tests keep working after the move.
+EXCEL_DIR = KIND_EXCEL
+CSV_DIR   = KIND_CSV
+
+_EXTENSIONS = {KIND_EXCEL: (".xlsx",), KIND_CSV: (".csv",)}
+
+# Sidecar state, beside the reports it describes.
 INDEX_FILE = "report_index.json"
+SAVED_FILE = "saved_reports.json"
 
 # <repo>/Backend/app/services/report_store.py -> <repo>
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -58,6 +70,8 @@ _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..",
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$")
 
 _INDEX_LOCK = threading.Lock()
+_MIGRATED = False
+_MIGRATE_LOCK = threading.Lock()
 
 
 class ReportStorageError(RuntimeError):
@@ -65,16 +79,37 @@ class ReportStorageError(RuntimeError):
 
 
 def root() -> str:
-    """Absolute path of the report storage root."""
+    """Absolute path of the report storage folder."""
     configured = (os.getenv("REPORT_STORAGE_DIR") or "").strip()
-    return os.path.abspath(configured) if configured else os.path.join(_REPO_ROOT, "reports")
+    if configured:
+        return os.path.abspath(configured)
+    return os.path.join(_REPO_ROOT, STORAGE_DIRNAME)
 
 
-def subdir(kind: str) -> str:
-    """Absolute path of the directory a kind is stored in, created if missing."""
-    if kind not in (EXCEL_DIR, CSV_DIR, LEGACY_EXCEL_DIR):
+def legacy_dirs() -> List[str]:
+    """Folders earlier versions wrote to. Searched for reads, never written.
+
+    Empty when REPORT_STORAGE_DIR is set: an explicit storage directory is taken
+    to mean exactly that one directory, so an override is self-contained and does
+    not quietly list files from the project's own folders.
+    """
+    if (os.getenv("REPORT_STORAGE_DIR") or "").strip():
+        return []
+    old = os.path.join(_REPO_ROOT, "reports")
+    return [os.path.abspath(p) for p in (old, os.path.join(old, "excel"),
+                                         os.path.join(old, "csv"))]
+
+
+def _check_kind(kind: str) -> str:
+    if kind not in KINDS:
         raise ValueError(f"Unknown report kind: {kind!r}")
-    path = os.path.abspath(os.path.join(root(), kind))
+    return kind
+
+
+def subdir(kind: str = KIND_EXCEL) -> str:
+    """The directory a kind is stored in - the same one for every kind."""
+    _check_kind(kind)
+    path = root()
     try:
         os.makedirs(path, exist_ok=True)
     except OSError as exc:
@@ -84,7 +119,38 @@ def subdir(kind: str) -> str:
             f"Cannot create the report directory {path}: {exc.strerror or exc}. "
             f"Set REPORT_STORAGE_DIR to a writable location."
         ) from exc
+    _migrate_sidecars(path)
     return path
+
+
+def _migrate_sidecars(new_root: str) -> None:
+    """Carry the two sidecar JSON files over from the previous reports folder.
+
+    `saved_reports.json` holds the user's saved report configurations and
+    `report_index.json` what each generated report covers. Both used to live in
+    the old folder; without this, moving the storage folder would make the Save
+    list look empty. They are MOVED, not copied, so the two copies cannot drift
+    apart, and only when the new folder does not already have one. Report files
+    themselves are left exactly where they are.
+    """
+    global _MIGRATED
+    if _MIGRATED:
+        return
+    with _MIGRATE_LOCK:
+        if _MIGRATED:
+            return
+        _MIGRATED = True
+        old_root = os.path.join(_REPO_ROOT, "reports")
+        if os.path.abspath(old_root) == os.path.abspath(new_root):
+            return
+        for name in (SAVED_FILE, INDEX_FILE):
+            src, dst = os.path.join(old_root, name), os.path.join(new_root, name)
+            if os.path.isfile(src) and not os.path.exists(dst):
+                try:
+                    shutil.move(src, dst)
+                    logger.info("Moved %s into %s", name, new_root)
+                except OSError as exc:
+                    logger.warning("Could not move %s: %s", name, exc)
 
 
 def stamp(when: Optional[datetime] = None) -> str:
@@ -93,13 +159,13 @@ def stamp(when: Optional[datetime] = None) -> str:
 
 
 def build_name(prefix: str, ext: str, when: Optional[datetime] = None) -> str:
-    """`Meenakshi_Report_2026-12-01_16-45-30.xlsx` from ('Meenakshi_Report', 'xlsx')."""
+    """`Meenakshi_Report_2026-12-02_11-08-38.xlsx` from ('Meenakshi_Report', 'xlsx')."""
     safe_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", str(prefix)).strip("_") or "Report"
     return f"{safe_prefix}_{stamp(when)}.{ext.lstrip('.')}"
 
 
 def unique_path(kind: str, filename: str) -> str:
-    """An absolute path in `kind` that does not yet exist.
+    """An absolute path in the store that does not yet exist.
 
     The caller's filename is kept when it is free. Otherwise a counter is
     inserted before the extension, so an earlier report is never replaced.
@@ -115,7 +181,7 @@ def unique_path(kind: str, filename: str) -> str:
 
 
 def save(kind: str, filename: str, data: bytes) -> str:
-    """Write `data` to a fresh file in `kind`. Returns the absolute path.
+    """Write `data` to a fresh file in the store. Returns the absolute path.
 
     O_CREAT | O_EXCL fails rather than truncates, so if another thread created
     the same name between `unique_path` and here, the write is retried on the
@@ -150,35 +216,38 @@ def save(kind: str, filename: str, data: bytes) -> str:
     )
 
 
+def _safe_basename(filename: str) -> str:
+    """One path segment of safe characters, or raise.
+
+    '..\\..\\.env' and an absolute path are both refused before the filesystem is
+    touched.
+    """
+    raw = str(filename or "").strip()
+    name = os.path.basename(raw)
+    if name != raw or not _SAFE_NAME.match(name):
+        raise FileNotFoundError(f"Invalid report filename: {filename!r}")
+    return name
+
+
 def resolve(kind: str, filename: str) -> str:
     """Absolute path of a stored file, for download. Raises if it is not there.
 
-    The name is checked against `_SAFE_NAME` and the resolved path is required to
-    sit directly inside the store, so '..\\..\\.env' and an absolute path are both
-    refused before the filesystem is touched.
+    The store is searched first, then the folders earlier versions wrote to, so a
+    report generated before the move still downloads.
     """
-    name = os.path.basename(str(filename or "").strip())
-    if name != str(filename or "").strip() or not _SAFE_NAME.match(name):
-        raise FileNotFoundError(f"Invalid report filename: {filename!r}")
-    directory = subdir(kind)
-    path = os.path.abspath(os.path.join(directory, name))
-    if os.path.dirname(path) != os.path.abspath(directory):
-        raise FileNotFoundError(f"Invalid report filename: {filename!r}")
-    if not os.path.isfile(path):
-        # A workbook written under the previous layout still has to download.
-        if kind == EXCEL_DIR:
-            legacy = os.path.abspath(os.path.join(subdir(LEGACY_EXCEL_DIR), name))
-            if os.path.isfile(legacy):
-                return legacy
-        raise FileNotFoundError(f"No stored report named {name}")
-    return path
-
-
-_EXTENSIONS = {EXCEL_DIR: (".xlsx",), LEGACY_EXCEL_DIR: (".xlsx",), CSV_DIR: (".csv",)}
+    _check_kind(kind)
+    name = _safe_basename(filename)
+    for directory in [subdir(kind)] + legacy_dirs():
+        path = os.path.abspath(os.path.join(directory, name))
+        if os.path.dirname(path) != os.path.abspath(directory):
+            continue
+        if os.path.isfile(path):
+            return path
+    raise FileNotFoundError(f"No stored report named {name}")
 
 
 def index_path() -> str:
-    return os.path.join(root(), INDEX_FILE)
+    return os.path.join(subdir(KIND_EXCEL), INDEX_FILE)
 
 
 def _read_index() -> dict:
@@ -196,7 +265,7 @@ def _read_index() -> dict:
 
 
 def record(filename: str, meta: dict) -> None:
-    """Note what a generated report covers, for the listing to show later."""
+    """Note what a generated report covers, for a listing to show later."""
     with _INDEX_LOCK:
         data = _read_index()
         data[filename] = meta
@@ -219,23 +288,21 @@ def record(filename: str, meta: dict) -> None:
 def listing(kind: str, limit: int = 100) -> List[dict]:
     """Stored reports of one kind, newest first.
 
-    Excel spans two directories: the reports folder itself and the `excel/`
-    folder earlier reports were written to. Only files with the right extension
-    are listed, so the sidecar index and anything else in the folder is ignored.
+    The store and the legacy folders are all searched. Only files with the right
+    extension are listed, so the two sidecar JSON files — and a CSV when the kind
+    is Excel — are left out even though they share the folder.
     """
-    directories = ([subdir(EXCEL_DIR), subdir(LEGACY_EXCEL_DIR)]
-                   if kind == EXCEL_DIR else [subdir(kind)])
-    wanted = _EXTENSIONS.get(kind, ())
+    _check_kind(kind)
+    wanted = _EXTENSIONS[kind]
     index = _read_index()
     seen: set = set()
     out: List[dict] = []
 
-    for directory in directories:
+    for directory in [subdir(kind)] + legacy_dirs():
         try:
             names = os.listdir(directory)
-        except OSError as exc:
-            logger.warning("Cannot list %s: %s", directory, exc)
-            continue
+        except OSError:
+            continue                      # a legacy folder that no longer exists
         for name in names:
             if name in seen or not name.lower().endswith(wanted):
                 continue

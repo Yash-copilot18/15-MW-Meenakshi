@@ -133,7 +133,12 @@ def test_store():
                 except FileNotFoundError:
                     check(f"resolve refuses {bad!r}", "refused", "refused")
 
-            check("listing sees all three", len(report_store.listing(report_store.EXCEL_DIR)), 3)
+            check("listing sees all three", len(report_store.listing(report_store.KIND_EXCEL)), 3)
+            check("excel and csv share one folder",
+                  report_store.subdir(report_store.KIND_EXCEL),
+                  report_store.subdir(report_store.KIND_CSV))
+            check("a CSV is not listed as a workbook",
+                  [r["filename"] for r in report_store.listing(report_store.KIND_CSV)], [])
         finally:
             if previous is None:
                 os.environ.pop("REPORT_STORAGE_DIR", None)
