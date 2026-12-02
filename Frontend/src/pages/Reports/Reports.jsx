@@ -23,7 +23,6 @@ import {
   exportReportWorkbook,
   exportReportCSVStored,
   storedReportUrl,
-  listStoredReports,
   createSavedReport,
   fetchSavedReportCapacity,
   fetchDataRange,
@@ -745,19 +744,10 @@ export default function Reports() {
   const [loadingExport, setLoadingExport] = useState(false)
   const [exportLabel,   setExportLabel]   = useState('')
   const [exportJob,     setExportJob]     = useState(null)  // { pct, message, status }
-  const [savedLocation, setSavedLocation] = useState(null)  // absolute path of last saved export
-  // The stored report the "Saved to" line offers to download again: { kind, filename }.
-  const [savedFile,     setSavedFile]     = useState(null)
   // Excel export scope. Off: only the selected equipment type's worksheet carries
   // rows and the other three say they were not part of the report. On: all four
   // worksheets are filled from their own tables.
   const [includeAllTypes, setIncludeAllTypes] = useState(false)
-  // Reports already on the backend's disk. Read from the reports folder itself,
-  // so this list is the files that exist — never a remembered or invented row.
-  const [storedReports, setStoredReports] = useState(null)   // null = not loaded yet
-  const [storedDir,     setStoredDir]     = useState('')
-  const [storedKind,    setStoredKind]    = useState('excel')
-  const [storedBusy,    setStoredBusy]    = useState(false)
   const [loadJob,       setLoadJob]       = useState(null)  // { pct, message, status }
   const esRef     = useRef(null)
   const loadEsRef = useRef(null)
@@ -783,25 +773,6 @@ export default function Reports() {
   const refreshSavedCap = useCallback(
     () => fetchSavedReportCapacity().then(setSavedCap).catch(() => {}), [])
   useEffect(() => { refreshSavedCap() }, [refreshSavedCap])
-
-  // ── Previously generated reports ────────────────────────────────────────────
-  const refreshStored = useCallback(async (kind = storedKind) => {
-    setStoredBusy(true)
-    try {
-      const d = await listStoredReports(kind, 50)
-      setStoredReports(d.files || [])
-      setStoredDir(d.directory || '')
-    } catch (e) {
-      // An unreachable listing is said out loud; an empty array would read as
-      // "no reports", which is a different claim.
-      setStoredReports(null)
-      showToast(`Could not list generated reports: ${e.message}`, 'error')
-    } finally {
-      setStoredBusy(false)
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storedKind])
-  useEffect(() => { refreshStored(storedKind) }, [storedKind, refreshStored])
   const savedFull = !!savedCap?.limit_reached
   const [restoreToken, setRestoreToken] = useState(0)
   const restoreRef   = useRef(null)
@@ -1300,19 +1271,19 @@ export default function Reports() {
   const handleExportCSV = async () => {
     if (!eqType || selectedEqIds.size === 0) return showToast('Select equipment first')
     if (selected.size === 0) return showToast('Select at least one tag')
-    setLoadingExport(true); setExportLabel('CSV'); setSavedLocation(null); setSavedFile(null)
+    setLoadingExport(true); setExportLabel('CSV')
     try {
       const { blob, filename, path, error } = await exportReportCSVStored(buildPayload(1, 10000))
       if (!(blob instanceof Blob) || blob.size === 0) throw new Error('Empty file received from server')
       const localName = filename || `${trackerDisplayName(primaryEqId)}_Report_${todayDMY()}.csv`
       saveBlob(blob, localName)
-      if (path) {
-        setSavedLocation(path); setSavedFile({ kind: 'csv', filename })
-        setStoredKind('csv'); refreshStored('csv')
-      }
-      // A copy that could not be stored is said out loud — the download still worked,
-      // but the promise of a durable file did not.
-      showToast(error ? `CSV downloaded — not stored: ${error}` : 'CSV downloaded', error ? 'error' : 'success')
+      // The backend keeps its own copy under reports/csv/. Where it put it is not
+      // shown on the page; a copy it could NOT keep still is, because the download
+      // worked but the promise of a durable file did not.
+      if (path) console.log(`[Export] CSV stored as ${filename}`)
+      showToast(error ? `CSV downloaded, but not saved on the server: ${error}`
+                      : 'CSV exported successfully.',
+                error ? 'error' : 'success')
     } catch (e) {
       console.error('[Export] CSV failed:', e)
       showToast(`CSV failed: ${e.message}`, 'error')
@@ -1328,7 +1299,7 @@ export default function Reports() {
   const handleExportExcel = async () => {
     if (!eqType || selectedEqIds.size === 0) return showToast('Select equipment first')
     if (selected.size === 0) return showToast('Select at least one tag')
-    setLoadingExport(true); setExportLabel('Excel'); setSavedLocation(null); setSavedFile(null)
+    setLoadingExport(true); setExportLabel('Excel')
     const t0 = performance.now()
     try {
       const payload = { ...buildPayload(1, 10000), include_all_types: includeAllTypes }
@@ -1342,20 +1313,20 @@ export default function Reports() {
       if (blob.size === 0) throw new Error('Stored workbook is empty')
       saveBlob(blob, info.filename)
 
-      setSavedLocation(info.path)
-      setSavedFile({ kind: 'excel', filename: info.filename })
-      setStoredKind('excel'); refreshStored('excel')
-
+      // Where the backend stored it is deliberately not shown on the page. The
+      // per-sheet counts, the duplicate total, the path and any per-equipment
+      // error go to the console, so a support question can still be answered
+      // without putting a server path in front of the user.
       const filled = (info.sheets || []).filter(sh => sh.records > 0)
-      const counts = filled.map(sh => `${sh.name} ${sh.records.toLocaleString()}`).join(' · ')
-      const dup = info.quality?.duplicate_records || 0
       console.log(`[Export] workbook ${info.filename} — ${(blob.size / 1024).toFixed(1)} KB in `
-                + `${((performance.now() - t0) / 1000).toFixed(1)}s`, info.sheets)
+                + `${((performance.now() - t0) / 1000).toFixed(1)}s`, info.path, info.sheets)
+      if (info.quality) console.log('[Export] data quality:', info.quality)
       if (info.errors?.length) console.warn('[Export] per-equipment errors:', info.errors)
-      showToast(
-        counts
-          ? `Excel exported — ${counts}${dup ? ` · ${dup} duplicate record${dup > 1 ? 's' : ''} excluded` : ''}`
-          : 'Excel exported — no records in range (all four sheets kept)')
+      // An export that returned nothing is not reported as a plain success: the
+      // four worksheets exist but carry no readings, and the user should know.
+      showToast(filled.length
+        ? 'Excel exported successfully.'
+        : 'Excel exported — no records in the selected range.')
       if (info.truncated?.length) {
         showToast(`Row cap reached on: ${info.truncated.join(', ')}. Narrow the range or widen the interval.`,
                   'error')
@@ -1684,107 +1655,6 @@ export default function Reports() {
               <div className="h-full bg-ge-accent transition-all duration-300"
                 style={{ width: `${exportJob.pct}%` }} />
             </div>
-          </div>
-        )}
-
-        {/* Persistent saved-location line — shows the REAL absolute path on disk. */}
-        {!exportJob && savedLocation && (
-          <div className="mt-3 pt-3 border-t border-ge-border flex items-start gap-2">
-            <span className="text-ge-accent text-[13px] leading-none mt-0.5">✓</span>
-            <div className="flex-1 min-w-0">
-              <div className="text-[11px] text-ge-text2">Saved on the server:</div>
-              <div className="text-[12px] font-mono text-ge-text1 break-all">{savedLocation}</div>
-              {savedFile && (
-                <a className="text-[11px] text-ge-accent hover:underline"
-                   href={storedReportUrl(savedFile.kind, savedFile.filename)}>
-                  Download this file again
-                </a>
-              )}
-            </div>
-            <button
-              onClick={() => { setSavedLocation(null); setSavedFile(null) }}
-              className="text-[11px] text-ge-text3 hover:text-ge-danger leading-none"
-              title="Dismiss"
-            >×</button>
-          </div>
-        )}
-      </div>
-
-      {/* ── Generated reports ──────────────────────────────────────────────────
-          The files actually present in the backend's reports folder. Filename,
-          time, size, equipment category and reporting period come from the
-          server; a report generated before the index existed shows "—" for the
-          last two rather than a guess. Nothing here is deleted by the app. */}
-      <div className="card mb-3">
-        <div className="flex items-center justify-between mb-2">
-          <div className="card-title !mb-0">Generated Reports</div>
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-md border border-ge-border overflow-hidden">
-              {['excel', 'csv'].map(k => (
-                <button key={k} type="button" onClick={() => setStoredKind(k)}
-                  aria-pressed={storedKind === k}
-                  className={`px-2.5 py-1 text-[11px] font-medium transition-colors border-r
-                              border-ge-border last:border-r-0 ${
-                    storedKind === k ? 'bg-ge-accent/15 text-ge-text1'
-                                     : 'bg-transparent text-ge-text3 hover:text-ge-text2'}`}>
-                  {k === 'excel' ? 'Excel' : 'CSV'}
-                </button>
-              ))}
-            </div>
-            <button className="btn btn-outline btn-sm" onClick={() => refreshStored(storedKind)}
-              disabled={storedBusy}>
-              {storedBusy ? <Spinner size={12} /> : '⟳'} Refresh
-            </button>
-          </div>
-        </div>
-
-        {storedDir && (
-          <div className="text-[11px] text-ge-text3 font-mono break-all mb-2">{storedDir}</div>
-        )}
-
-        {storedReports === null ? (
-          <div className="text-[12px] text-ge-text3 py-4 text-center">
-            Could not read the reports folder. Use Refresh to try again.
-          </div>
-        ) : storedReports.length === 0 ? (
-          <div className="text-[12px] text-ge-text3 py-4 text-center">
-            No {storedKind === 'excel' ? 'workbooks' : 'CSV files'} generated yet.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="data-table w-full">
-              <thead>
-                <tr>
-                  <th>File</th><th>Generated</th><th>Size</th>
-                  <th>Category</th><th>Reporting Period</th><th>Rows</th><th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {storedReports.map(f => (
-                  <tr key={f.filename}>
-                    <td className="font-mono text-[11px] break-all">{f.filename}</td>
-                    <td className="whitespace-nowrap">
-                      {f.created_at ? f.created_at.replace('T', ' ') : '—'}
-                    </td>
-                    <td className="text-right whitespace-nowrap">
-                      {f.bytes >= 1048576
-                        ? `${(f.bytes / 1048576).toFixed(1)} MB`
-                        : `${Math.max(Math.round(f.bytes / 1024), 1)} KB`}
-                    </td>
-                    <td>{f.category || '—'}</td>
-                    <td className="whitespace-nowrap text-[11px]">{f.period || '—'}</td>
-                    <td className="text-right">
-                      {f.rows === null || f.rows === undefined
-                        ? '—' : f.rows.toLocaleString()}
-                    </td>
-                    <td>
-                      <a className="text-[11px] text-ge-accent hover:underline whitespace-nowrap"
-                         href={storedReportUrl(storedKind, f.filename)}>Download</a>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
           </div>
         )}
       </div>
