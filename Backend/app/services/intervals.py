@@ -57,11 +57,18 @@ def agg_label(interval: Any, agg: Any = None) -> str:
 
 
 def interval_label(interval: Any) -> str:
-    """Human-readable interval for report metadata."""
+    """Human-readable interval for report metadata.
+
+    Kept free of punctuation: a CSV's metadata block is written as one
+    "label: value" cell, so a comma in a label makes the whole cell quoted and the
+    line no longer starts with its own label. The block boundaries are documented
+    at `_build_interval_expr` in the repository instead - a 15-minute row stamped
+    10:15 is the average of 10:15 to 10:29.
+    """
     value = norm(interval)
     labels = {
         "raw":     "Raw (all records)",
-        "1min":    "1 Minute (Instant Data)",
+        "1min":    "1 Minute",
         "5min":    "5 Minutes",
         "15min":   "15 Minutes",
         "30min":   "30 Minutes",

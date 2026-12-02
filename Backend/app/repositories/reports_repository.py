@@ -450,14 +450,25 @@ class ReportsRepository:
                         }.get(agg_function, f"AVG(CAST([{t}] AS FLOAT))")
                         agg_parts.append(f"{fn} AS [{t}]")
 
-                # SUM is the one aggregation a retransmitted poll corrupts: it adds
-                # the same measurement twice, which turned 2024-05-07 into 2,242 MWh
-                # against a metered 1,137. AVG/MIN/MAX cannot double-count, and the
-                # forecast deliberately averages both polls of a minute, so they read
-                # the table directly and keep the query plan these pages were tuned
-                # for. See services/dedup.
-                agg_src = (dedup.source(table, tags, col_types, where=win_clause)
-                           if agg_function == "sum" else f"[{table}]")
+                # EVERY aggregation reads the deduplicated source.
+                #
+                # This used to apply to SUM alone, on the reasoning that SUM is the
+                # one aggregation a retransmitted poll corrupts while "AVG/MIN/MAX
+                # cannot double-count". That is true of MIN and MAX - a repeated
+                # value cannot move either - but false of AVG, which is pulled
+                # toward whichever reading is duplicated.
+                #
+                # Measured on ICR1_INVERTER1, AC_POWER, 14/11/2026 06:45-07:00,
+                # which holds the plant-wide retransmission at 06:53: fifteen rows
+                # physically, fourteen measurements. The duplicate is a blank
+                # reconnect snapshot reading 0, so averaging all fifteen gave
+                # 3,642.73 kW against the true 3,902.93 - the 15-minute block
+                # understated by 6.7%. Every averaged report carried that error.
+                #
+                # The cost is small because `where` is pushed inside the derived
+                # table and the window here is already one page wide, so the
+                # ROW_NUMBER ranks a page of rows rather than the archive.
+                agg_src = dedup.source(table, tags, col_types, where=win_clause)
                 rows = db.execute(text(f"""
                     SELECT {grp} AS TimeCol, {', '.join(agg_parts)}
                     FROM {agg_src}

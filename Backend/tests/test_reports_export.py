@@ -165,7 +165,8 @@ def test_live():
     try:
         from app.repositories.reports_repository import init_registry, EQUIPMENT_REGISTRY
         from app.schemas.reports_schema import ReportDataRequest
-        from app.services import data_quality, schema_cache, workbook_layouts as w4
+        from sqlalchemy import text as _text
+        from app.services import data_quality, dedup, schema_cache, workbook_layouts as w4
 
         schema_cache.load_all(db)
         check("four equipment types", init_registry(db), 4)
@@ -225,7 +226,6 @@ def test_live():
 
         # Every mapped table exists, and no OTHER table is an inverter: anything
         # else matching '%INVERTER%' is a combiner box.
-        from sqlalchemy import text as _text
         matching = {r[0] for r in db.execute(_text(
             "SELECT name FROM sys.tables WHERE name LIKE '%INVERTER%'")).fetchall()}
         check("all four tables present", 
@@ -310,6 +310,91 @@ def test_live():
                   f"{site.SITE_NAME} - Solar Monitoring")
         except ImportError:
             skip("metadata band", "openpyxl not installed")
+
+        # ── Intervals ─────────────────────────────────────────────────────────
+        from app.services import intervals as iv
+        from app.repositories.reports_repository import ReportsRepository
+        import datetime as _dt
+
+        check("the four offered intervals are labelled plainly",
+              [iv.interval_label(k) for k in ("1min", "15min", "30min", "hourly")],
+              ["1 Minute", "15 Minutes", "30 Minutes", "Hourly"])
+        # A label goes into a CSV metadata cell written as "label: value", so a
+        # comma there makes the cell quoted and the line stop starting with its
+        # own label.
+        for k in ("1min", "15min", "30min", "hourly"):
+            check(f"{k} label has no comma", "," in iv.interval_label(k), False)
+        check("1 Minute is instant, the rest are aggregated",
+              [iv.is_instant(k) for k in ("1min", "15min", "30min", "hourly")],
+              [True, False, False, False])
+        check("1 Minute reports no aggregation",
+              iv.agg_label("1min", "avg"), "Not applicable (instant data)")
+
+        def _fetch(interval, frm, to, tag="AC_POWER", table="ICR1_INVERTER1"):
+            return ReportsRepository.get_report_data(
+                db=db, equipment_type="Inverter", equipment_id=table, tags=[tag],
+                from_datetime=frm, to_datetime=to, interval=interval,
+                agg_function="avg", page=1, page_size=10000, compute_total=False,
+            )["rows"]
+
+        # 1 Minute returns the minute records themselves: the stored timestamps
+        # keep their milliseconds, which an aggregated bucket cannot do.
+        one = _fetch("1min", "2026-11-13 10:00:00", "2026-11-13 11:00:00")
+        check("1 Minute returns a row per minute", len(one), 60)
+        check("1 Minute keeps the recorded timestamp, not a bucket",
+              any(not r["timestamp"].endswith(":00") for r in one), True)
+
+        # 15 minutes: four blocks starting on :00 :15 :30 :45, each the average of
+        # the deduplicated minutes inside it, and no timestamp repeated.
+        q15 = _fetch("15min", "2026-11-13 10:00:00", "2026-11-13 11:00:00")
+        check("15 Minutes returns four blocks for an hour", len(q15), 4)
+        check("blocks start on :00 :15 :30 :45",
+              [int(r["timestamp"][14:16]) for r in q15], [0, 15, 30, 45])
+        check("no timestamp repeats", len({r["timestamp"] for r in q15}), len(q15))
+
+        src = dedup.source("ICR1_INVERTER1", ["AC_POWER"],
+                           schema_cache.get_columns(db, "ICR1_INVERTER1"),
+                           where="TimeCol BETWEEN '2026-11-13 10:00:00' AND '2026-11-13 11:00:00'")
+        mins = db.execute(_text(f"SELECT TimeCol, CAST(AC_POWER AS FLOAT) FROM {src}")).fetchall()
+        blocks = {}
+        for ts, v in mins:
+            if v is None:
+                continue
+            blocks.setdefault(ts.replace(minute=(ts.minute // 15) * 15, second=0,
+                                         microsecond=0), []).append(v)
+        for r in q15:
+            key = _dt.datetime.fromisoformat(r["timestamp"].replace("T", " ")[:19])
+            vals = blocks.get(key, [])
+            check(f"{key:%H:%M} is the average of its {len(vals)} minutes",
+                  round(sum(vals) / len(vals), 4) if vals else None, r["AC_POWER"])
+
+        # Deduplication must come BEFORE the average, not only before a SUM. On
+        # 14/11 06:45-07:00 the retransmitted poll at 06:53 is a blank snapshot
+        # reading 0; counting it pulled the block average down 6.7%.
+        blk = _fetch("15min", "2026-11-14 06:45:00", "2026-11-14 06:59:59")
+        physical = db.execute(_text(
+            "SELECT AVG(CAST(AC_POWER AS FLOAT)) FROM ICR1_INVERTER1 "
+            "WHERE TimeCol >= '2026-11-14 06:45:00' AND TimeCol < '2026-11-14 07:00:00'"
+        )).scalar()
+        dsrc = dedup.source("ICR1_INVERTER1", ["AC_POWER"],
+                            schema_cache.get_columns(db, "ICR1_INVERTER1"),
+                            where="TimeCol >= '2026-11-14 06:45:00' AND TimeCol < '2026-11-14 07:00:00'")
+        deduped = db.execute(_text(f"SELECT AVG(CAST(AC_POWER AS FLOAT)) FROM {dsrc}")).scalar()
+        check("the duplicate really does move the average",
+              round(float(physical), 4) != round(float(deduped), 4), True)
+        check("the average is the deduplicated one",
+              blk[0]["AC_POWER"], round(float(deduped), 4))
+
+        # 30 minutes and hourly keep bucketing as they did: two blocks and one,
+        # and the hour is the mean of its two halves.
+        q30 = _fetch("30min", "2026-11-13 10:00:00", "2026-11-13 11:00:00")
+        q60 = _fetch("hourly", "2026-11-13 10:00:00", "2026-11-13 11:00:00")
+        check("30 Minutes returns two blocks", len(q30), 2)
+        check("blocks start on :00 :30", [int(r["timestamp"][14:16]) for r in q30], [0, 30])
+        check("Hourly returns one block", len(q60), 1)
+        check("the hour is the mean of its two halves",
+              round(sum(r["AC_POWER"] for r in q30) / 2, 3),
+              round(q60[0]["AC_POWER"], 3))
 
         # ── The SMB report: sixty worksheets, one per combiner box ────────────
         smb_tables = list((EQUIPMENT_REGISTRY.get("SMB") or {}).get("tables") or [])

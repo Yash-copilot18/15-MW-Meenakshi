@@ -10,11 +10,13 @@
 // Any screen with a Time Interval selector should import from here rather than
 // re-declaring the list or re-testing the interval string.
 
-export const INTERVALS = ['1min', '5min', '15min', '30min', 'hourly', 'daily', 'monthly']
+export const INTERVALS = ['1min', '15min', '30min', 'hourly', 'daily', 'monthly']
 
 export const INTERVAL_LABELS = {
   raw:       'Raw (all records)',
-  '1min':    '1 Minute (Instant Data)',
+  '1min':    '1 Minute',
+  // '5min' is no longer offered in the selector, but the label stays so a saved
+  // report created while it was renders a name rather than a bare code.
   '5min':    '5 Minutes',
   '15min':   '15 Minutes',
   '30min':   '30 Minutes',
@@ -37,11 +39,17 @@ export const DEFAULT_AGG = 'avg'
 
 // ── Which intervals a date range may use ─────────────────────────────────────
 // Client rule, applied to EVERY report/equipment type on the Reports page:
-//   · range of ONE MONTH OR LESS → 1 Minute, 5 Minutes, 15 Minutes, 30 Minutes, Hourly
+//   · range of ONE MONTH OR LESS → 1 Minute, 15 Minutes, 30 Minutes, Hourly
 //   · range of MORE THAN a month → 30 Minutes, Hourly only
+//
+// The long-range list is narrower on purpose. At the plant's one-minute cadence a
+// 40-day range is ~57,600 rows per device, which would be cut by the per-sheet row
+// cap and reported as truncated — so the two fine intervals are withheld rather
+// than offered and then silently clipped.
+//
 // Daily and Monthly are never offered from this selector (the generation reports
-// DGR/MGR/YGR set those intervals themselves and do not use this list).
-export const SHORT_RANGE_INTERVALS = ['1min', '5min', '15min', '30min', 'hourly']
+// set those intervals themselves and do not use this list).
+export const SHORT_RANGE_INTERVALS = ['1min', '15min', '30min', 'hourly']
 export const LONG_RANGE_INTERVALS  = ['30min', 'hourly']
 export const DEFAULT_INTERVAL      = 'hourly'
 
