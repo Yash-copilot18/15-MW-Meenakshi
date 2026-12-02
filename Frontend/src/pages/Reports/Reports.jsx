@@ -1595,15 +1595,20 @@ export default function Reports() {
           <ExportBtn onClick={handleExportExcel} icon="📗" label="Excel" />
 
           {/* Excel export scope.
-              · Inverter  → the workbook is one worksheet per inverter
-                            (ICR1_Inverter_1 … ICR2_Inverter_2), so there is no
-                            scope to choose and the checkbox does not apply.
+              · Inverter  → one worksheet per inverter (ICR1_Inverter_1 …), so
+                            there is no scope to choose.
+              · SMB       → one worksheet per combiner box, sixty of them.
               · any other → one worksheet per equipment category, and this decides
                             how many of the four carry rows. */}
           {eqType === 'Inverter' ? (
             <span className="text-[11px] text-ge-text3"
               title="ICR1_Inverter_1 · ICR1_Inverter_2 · ICR2_Inverter_1 · ICR2_Inverter_2">
               Workbook: one sheet per inverter
+            </span>
+          ) : eqType === 'SMB' ? (
+            <span className="text-[11px] text-ge-text3"
+              title="ICR1_INV1_SMB1…SMB17 · ICR1_INV2_SMB1…SMB17 · ICR2_INV1_SMB1…SMB13 · ICR2_INV2_SMB1…SMB13">
+              Workbook: one sheet per combiner box (60)
             </span>
           ) : (
             <label className="flex items-center gap-1.5 text-[11px] text-ge-text2 cursor-pointer select-none"

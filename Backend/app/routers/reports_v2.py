@@ -20,7 +20,7 @@ from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 
 from app import site
 from app.services import dedup, schema_cache, units
-from app.services import report_store, workbook_four_sheet
+from app.services import report_store, workbook_layouts
 from app.database.session import get_db
 from app.schemas.reports_schema import ReportDataRequest, MultiReportRequest
 from app.services.reports_service import ReportsService
@@ -694,22 +694,27 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
             400, detail=f"Unknown equipment type: {eq_type!r}. "
                         f"Available: {', '.join(sorted(EQUIPMENT_REGISTRY))}.")
 
-    inverter_layout = eq_type == "Inverter"
-    if inverter_layout:
-        # Every identifier unrecognised means nothing could be reported. Saving an
-        # empty workbook and calling it done would be a false success; the caller
-        # is told which identifiers were not recognised instead.
-        known = {tbl for _, tbl in site.INVERTER_SHEETS}
+    # Every identifier unrecognised means nothing could be reported. Saving a
+    # workbook of empty worksheets and calling it done would be a false success;
+    # the caller is told which identifiers were not recognised instead.
+    def _require_known(known: set, what: str) -> None:
         asked = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
         if asked and not any(e in known for e in asked):
+            shown = ", ".join(sorted(known)[:6]) + ("…" if len(known) > 6 else "")
             raise HTTPException(
                 400,
-                detail=(f"None of the selected equipment is one of this plant's four "
-                        f"inverters ({', '.join(sorted(known))}). Requested: "
-                        f"{', '.join(asked)}."))
-        data, filename, report = workbook_four_sheet.build_inverters(req)
+                detail=(f"None of the selected equipment is one of this plant's "
+                        f"{what} ({shown}). Requested: {', '.join(asked)}."))
+
+    if eq_type == "Inverter":
+        _require_known({tbl for _, tbl in site.INVERTER_SHEETS}, "four inverters")
+        data, filename, report = workbook_layouts.build_inverters(req)
+    elif eq_type == "SMB":
+        _require_known(set(EQUIPMENT_REGISTRY["SMB"].get("tables") or []),
+                       "combiner boxes")
+        data, filename, report = workbook_layouts.build_smbs(req)
     else:
-        data, filename, report = workbook_four_sheet.build(req, bool(req.include_all_types))
+        data, filename, report = workbook_layouts.build(req, bool(req.include_all_types))
 
     try:
         path = report_store.save(report_store.KIND_EXCEL, filename, data)
@@ -732,14 +737,14 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
     stored_name = os.path.basename(path)
     period = f"{fmt_ts(req.from_datetime)} to {fmt_ts(req.to_datetime)}"
     report_store.record(stored_name, {
-        "category": "Inverter" if inverter_layout else (req.equipment_type or ""),
+        "category": eq_type,
         "period":   period,
         "rows":     sum(s["records"] for s in report["sheets"]),
         "sheets":   [{"name": s["name"], "records": s["records"]} for s in report["sheets"]],
     })
 
     logger.info("Workbook export | layout=%s | %d bytes | stored %s | %.0f ms",
-                "inverter" if inverter_layout else
+                report.get("layout") or
                 ("all four types" if req.include_all_types else req.equipment_type),
                 len(data), stored_name, (time.perf_counter() - t0) * 1000)
     return {
@@ -752,7 +757,7 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
         "directory":    os.path.dirname(path),
         "bytes":        written,
         "layout":       report.get("layout", "category"),
-        "category":     "Inverter" if inverter_layout else (req.equipment_type or ""),
+        "category":     eq_type,
         "period":       period,
         "download_url": f"/api/v1/reports-v2/export/file/excel/{stored_name}",
         "sheets":       report["sheets"],

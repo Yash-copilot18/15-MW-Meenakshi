@@ -1,4 +1,4 @@
-# app/services/workbook_four_sheet.py
+# app/services/workbook_layouts.py
 """
 The Report Automation Excel export: ONE workbook, EXACTLY FOUR worksheets.
 
@@ -444,6 +444,176 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
 
     logger.info("Inverter workbook | sheets=%s | %d bytes | %.0f ms",
                 {s["name"]: s["records"] for s in report["sheets"]},
+                len(data), (time.perf_counter() - t0) * 1000)
+    if progress:
+        progress(100, "Workbook ready.")
+    return data, filename, report
+
+
+# ── The SMB report: one worksheet per combiner box ──────────────────────────
+#
+# Sixty worksheets in one workbook, named for the whole hierarchy so a sheet
+# cannot be mistaken for a box on another inverter:
+#
+#     ICR1_INV1_SMB1 … SMB17 | ICR1_INV2_SMB1 … SMB17
+#     ICR2_INV1_SMB1 … SMB13 | ICR2_INV2_SMB1 … SMB13
+#
+# The names and their order come from `site.smb_sheets`, which reads them off the
+# schema, so a box added in the field appears without an edit here. Always all
+# sixty: a box the report does not cover keeps its worksheet and says why.
+#
+# A third LAYOUT, not a third implementation. The rows still come from
+# `_fetch_one`, the sheet is still rendered by `report_excel`, the columns are
+# still named by `units` and the duplicates still measured by `data_quality`.
+#
+# One worksheet is one table, so no row can reach the wrong sheet: ICR1 and ICR2
+# data cannot mix, and nor can two inverters' boxes.
+
+SMB_NOT_SELECTED = "No data available — {sheet} was not selected for this report."
+SMB_NO_RECORDS   = ("No data available — {sheet} returned no records for "
+                    "{frm} to {to}.")
+
+# Sixty sheets at once, so the per-sheet share of the budget is smaller than the
+# inverter report's. A day at one-minute cadence is 1,440 rows, well inside this.
+SMB_SHEET_ROW_BUDGET = 20_000
+
+
+def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
+    """One workbook, one worksheet per combiner box. Returns (bytes, filename, report)."""
+    import io
+
+    t0 = time.perf_counter()
+    from_dt  = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    to_dt    = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
+    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
+    interval_label = intervals.interval_label(req.interval)
+    agg_label      = intervals.agg_label(req.interval, req.agg_function)
+    generated_at   = datetime.now()
+
+    registry  = EQUIPMENT_REGISTRY.get("SMB") or {}
+    all_sheets = site.smb_sheets(list(registry.get("tables") or []))
+    known      = {tbl for _, tbl in all_sheets}
+
+    asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+    selected = [e for e in asked if e in known]
+    unknown  = [e for e in asked if e not in known]
+
+    if progress:
+        progress(2, f"Reading {len(selected)} combiner box(es)…")
+
+    fetched: Dict[str, dict] = {}
+    if selected:
+        with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
+            futures = {
+                pool.submit(_fetch_one, "SMB", table, list(req.tags or []),
+                            from_dt, to_dt, interval, agg, SMB_SHEET_ROW_BUDGET): table
+                for table in selected
+            }
+            done = 0
+            for fut in as_completed(futures):
+                table = futures[fut]
+                fetched[table] = fut.result()
+                done += 1
+                if progress:
+                    progress(2 + int(done / len(selected) * 70), f"Read {done}/{len(selected)}")
+
+    buf = io.BytesIO()
+    wb  = xlsxwriter.Workbook(buf, {"constant_memory": True, "in_memory": True})
+    fmt = report_excel.make_formats(wb)
+    used: set = set()
+
+    report = {
+        "layout": "smb",
+        "sheets": [], "errors": [], "truncated": [],
+        "unknown_equipment": unknown,
+        "generated_at": generated_at.isoformat(timespec="seconds"),
+    }
+    if unknown:
+        report["errors"].append({
+            "sheet": "", "equipment": ", ".join(unknown),
+            "error": ("Not one of this plant's combiner box tables; left out of the "
+                      "workbook rather than mapped onto another box."),
+        })
+
+    all_quality: List[dict] = []
+    # Only used when a sheet came back with nothing, so the header row can still
+    # show the columns the report asked for.
+    registry_tags = set(registry.get("tags") or {})
+
+    for idx, (sheet_name, table) in enumerate(all_sheets):
+        is_selected = table in selected
+        got     = fetched.get(table) or {}
+        result  = got.get("result") or {}
+        quality = got.get("quality")
+        rows    = list(result.get("rows", []))
+        truncated = False
+        if len(rows) > SMB_SHEET_ROW_BUDGET:
+            rows = rows[:SMB_SHEET_ROW_BUDGET]
+            truncated = True
+            report["truncated"].append(sheet_name)
+
+        if got.get("error"):
+            report["errors"].append({"sheet": sheet_name, "equipment": table,
+                                     "error": got["error"]})
+
+        # The equipment is named in a column as well as in the metadata, so a row
+        # copied out of the sheet still says which box it came from.
+        columns = ["timestamp", "_equipment"]
+        for col in (result.get("columns") or []):
+            if col != "timestamp" and col not in columns:
+                columns.append(col)
+        if len(columns) == 2:
+            columns += [t for t in (req.tags or []) if t in registry_tags]
+        # NULL stays NULL — a missing reading must not become 0. The renderer
+        # writes an em dash for None.
+        rows = [{"_equipment": table, **r} for r in rows]
+
+        if quality:
+            all_quality.append(quality)
+
+        meta_fields = [
+            ("Plant",              site.SITE_NAME),
+            ("Location",           site.SITE_LOCATION),
+            ("Equipment Category", "SMB"),
+            ("Equipment",          table),
+            ("From",               _fmt_dt(req.from_datetime)),
+            ("To",                 _fmt_dt(req.to_datetime)),
+            ("Interval",           interval_label),
+            ("Aggregation",        agg_label),
+            ("Generated",          generated_at.strftime("%d/%m/%Y %H:%M:%S")),
+        ]
+
+        message = (SMB_NO_RECORDS if is_selected else SMB_NOT_SELECTED).format(
+            sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
+
+        report_excel.write_report_sheet(
+            wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
+            {"subtitle": f"{sheet_name} — Combiner Box Data Report",
+             "meta_fields": meta_fields},
+            columns, rows, units.header_of, nodata_message=message,
+        )
+        report["sheets"].append({
+            "name": sheet_name, "equipment": table, "selected": is_selected,
+            "records": len(rows), "truncated": truncated,
+            "columns": [c for c in columns if c != "timestamp"],
+            "quality": quality,
+        })
+        if progress and (idx % 10 == 9 or idx == len(all_sheets) - 1):
+            progress(74 + int((idx + 1) / max(len(all_sheets), 1) * 24),
+                     f"Wrote {idx + 1}/{len(all_sheets)} worksheets")
+
+    wb.close()
+    data = buf.getvalue()
+
+    report["quality"] = data_quality.combine(all_quality) if all_quality else None
+    report["row_budget_per_sheet"] = SMB_SHEET_ROW_BUDGET
+    filename = f"Meenakshi_SMB_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+
+    logger.info("SMB workbook | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
+                len(report["sheets"]),
+                sum(1 for s in report["sheets"] if s["records"]),
+                sum(s["records"] for s in report["sheets"]),
                 len(data), (time.perf_counter() - t0) * 1000)
     if progress:
         progress(100, "Workbook ready.")

@@ -163,9 +163,9 @@ def test_live():
         return
 
     try:
-        from app.repositories.reports_repository import init_registry
+        from app.repositories.reports_repository import init_registry, EQUIPMENT_REGISTRY
         from app.schemas.reports_schema import ReportDataRequest
-        from app.services import data_quality, schema_cache, workbook_four_sheet as w4
+        from app.services import data_quality, schema_cache, workbook_layouts as w4
 
         schema_cache.load_all(db)
         check("four equipment types", init_registry(db), 4)
@@ -310,6 +310,63 @@ def test_live():
                   f"{site.SITE_NAME} - Solar Monitoring")
         except ImportError:
             skip("metadata band", "openpyxl not installed")
+
+        # ── The SMB report: sixty worksheets, one per combiner box ────────────
+        smb_tables = list((EQUIPMENT_REGISTRY.get("SMB") or {}).get("tables") or [])
+        sheets = site.smb_sheets(smb_tables)
+        check("sixty combiner boxes", len(sheets), 60)
+        check("sheet names unique", len({n for n, _ in sheets}), 60)
+        check("inside Excel's 31-char limit", max(len(n) for n, _ in sheets) <= 31, True)
+        check("first and last sheet", [sheets[0][0], sheets[-1][0]],
+              ["ICR1_INV1_SMB1", "ICR2_INV2_SMB13"])
+        # 17 boxes on each ICR1 inverter, 13 on each ICR2 inverter, numbered
+        # contiguously and ordered SMB9 -> SMB10 rather than SMB1 -> SMB10.
+        from collections import Counter
+        import re as _re
+        per_group = Counter(n.rsplit("_SMB", 1)[0] for n, _ in sheets)
+        check("boxes per inverter", dict(sorted(per_group.items())),
+              {"ICR1_INV1": 17, "ICR1_INV2": 17, "ICR2_INV1": 13, "ICR2_INV2": 13})
+        for group in sorted(per_group):
+            nums = [int(_re.search(r"SMB(\d+)$", n).group(1))
+                    for n, _ in sheets if n.startswith(group + "_SMB")]
+            check(f"{group} numbered contiguously in order", nums,
+                  list(range(1, per_group[group] + 1)))
+        # Each sheet maps to its OWN table — no box may point at another's.
+        check("sheet -> table mapping is one to one",
+              len({t for _, t in sheets}), 60)
+        check("every mapped table is a real SMB table",
+              sorted(t for _, t in sheets if t not in set(smb_tables)), [])
+
+        sreq = ReportDataRequest(
+            equipment_type="SMB", equipment_id=sheets[0][1],
+            equipment_ids=[sheets[0][1], sheets[-1][1]],
+            tags=["STRING_CURRENT1", "DC_POWER", "DC_GENERATION"],
+            from_datetime="2026-11-14T00:00:00", to_datetime="2026-11-14T23:59:59",
+            interval="raw", agg_function="avg")
+        sdata, sfilename, sreport = w4.build_smbs(sreq)
+        check("workbook has sixty sheets", len(sreport["sheets"]), 60)
+        check("smb filename", sfilename.startswith("Meenakshi_SMB_Report_")
+              and sfilename.endswith(".xlsx"), True)
+        by_sheet = {x["name"]: x for x in sreport["sheets"]}
+        # 2026-11-14 holds one retransmitted poll per table: 1,440 source rows
+        # must export as 1,439.
+        first = by_sheet[sheets[0][0]]
+        check("selected box: duplicate removed", first["quality"]["duplicate_records"], 1)
+        check("selected box: source rows", first["quality"]["source_records"], 1440)
+        check("selected box: rows exported", first["records"], 1439)
+        check("unselected boxes carry no rows",
+              sum(x["records"] for x in sreport["sheets"] if not x["selected"]), 0)
+        check("two boxes selected", sum(1 for x in sreport["sheets"] if x["selected"]), 2)
+
+        try:
+            from openpyxl import load_workbook as _lw1
+            import io as _io1
+            swb = _lw1(_io1.BytesIO(sdata), read_only=True)
+            check("workbook opens with sixty worksheets", len(swb.sheetnames), 60)
+            check("worksheet order matches the equipment order",
+                  swb.sheetnames, [n for n, _ in sheets])
+        except ImportError:
+            skip("smb workbook read-back", "openpyxl not installed")
 
         # Read the inverter workbook back.
         try:

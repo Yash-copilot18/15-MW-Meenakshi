@@ -92,6 +92,51 @@ INVERTER_SHEETS: List[tuple] = [
 INVERTER_SHEET_OF: Dict[str, str] = {tbl: sheet for sheet, tbl in INVERTER_SHEETS}
 
 
+# ── Combiner box (SMB) report sheet names ────────────────────────────────────
+# The SMB report carries one worksheet per box, named for the whole hierarchy so
+# a sheet cannot be mistaken for a box on another inverter:
+#
+#     ICR1_INV1_SMB1 … ICR1_INV1_SMB17
+#     ICR1_INV2_SMB1 … ICR1_INV2_SMB17
+#     ICR2_INV1_SMB1 … ICR2_INV1_SMB13
+#     ICR2_INV2_SMB1 … ICR2_INV2_SMB13
+#
+# Derived from the tables the schema actually holds, not written out, so a box
+# added or removed in the field appears or disappears without an edit here.
+# Checked against ACE15MW on 2026-12-02: 60 tables matching '%SMB%', every one
+# named ICR{n}_INVERTER{m}_SMB{k}, numbered contiguously 17/17/13/13 with no
+# gaps, and all 60 carrying the same 32 columns (the SMB1 tables list them in a
+# different ORDER from SMB2 upward - immaterial, because reports select by name).
+#
+# The longest name is 15 characters, well inside Excel's 31-character limit, and
+# `report_excel.safe_sheet_name` enforces that limit anyway.
+_SMB_PATTERN = re.compile(r"^(ICR\d+)_INVERTER(\d+)_SMB(\d+)$", re.IGNORECASE)
+
+
+def smb_sheet_name(table: str) -> str:
+    """ICR1_INVERTER1_SMB1 -> 'ICR1_INV1_SMB1'. '' when not an SMB table."""
+    m = _SMB_PATTERN.match(str(table or ""))
+    if not m:
+        return ""
+    return f"{m.group(1).upper()}_INV{int(m.group(2))}_SMB{int(m.group(3))}"
+
+
+def smb_sheets(tables: List[str]) -> List[tuple]:
+    """[(worksheet name, table)] for every SMB table, in equipment order.
+
+    Ordered by control room, then inverter, then box number - so the workbook
+    reads ICR1 Inverter 1's boxes, then ICR1 Inverter 2's, and so on, and SMB10
+    follows SMB9 rather than SMB1.
+    """
+    out = []
+    for table in tables or []:
+        m = _SMB_PATTERN.match(str(table))
+        if m:
+            out.append((m.group(1).upper(), int(m.group(2)), int(m.group(3)), table))
+    out.sort(key=lambda r: (r[0], r[1], r[2]))
+    return [(smb_sheet_name(t), t) for _, _, _, t in out]
+
+
 DGR_TODAY_GEN = {inv: f"{inv}_TODAY_GENERATION" for inv in INVERTERS}
 DGR_TOTAL_GEN = {inv: f"{inv}_TOTAL_GENERATION" for inv in INVERTERS}
 DGR_YDAY_GEN  = {inv: f"{inv}_YESTERDAY_GENERATION" for inv in INVERTERS}
