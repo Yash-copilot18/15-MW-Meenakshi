@@ -345,6 +345,24 @@ def expand_mfm(identifiers: List[str]) -> List[str]:
     return expand_bay("MFM", identifiers)
 
 
+# The four inverter groups an SMB report is organised by, in plant order. Each
+# worksheet of the SMB workbook is one of these, holding every combiner box
+# that hangs off that inverter. Derived from INVERTERS so a plant with more
+# inverters needs no edit here.
+SMB_GROUPS: List[tuple] = [
+    (f"{inv.split('_')[0]}_INV{inv.split('INVERTER')[1]}", inv) for inv in INVERTERS
+]
+
+
+def smb_group_name(table: str) -> str:
+    """ICR1_INVERTER2_SMB5 -> 'ICR1_INV2'. The worksheet its box belongs on."""
+    parent = smb_parent(table)
+    if not parent:
+        return ""
+    room, _, num = parent.partition("_INVERTER")
+    return f"{room}_INV{num}"
+
+
 def smb_sheets(tables: List[str]) -> List[tuple]:
     """[(worksheet name, table)] for every SMB table, in equipment order.
 

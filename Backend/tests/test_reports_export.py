@@ -692,122 +692,57 @@ def test_live():
               {"ICR1_INVERTER1": 17, "ICR1_INVERTER2": 17,
                "ICR2_INVERTER1": 13, "ICR2_INVERTER2": 13})
 
-        for parent, boxes in sorted(per_inv.items()):
-            req_one = ReportDataRequest(
-                equipment_type="SMB", equipment_id=boxes[0], equipment_ids=boxes,
-                tags=["DC_POWER"], from_datetime="2026-11-13T10:00:00",
-                to_datetime="2026-11-13T12:00:00", interval="hourly",
-                agg_function="avg", page=1, page_size=10000)
-            _, _, rep_one = w4.build_smbs(req_one)
-            check(f"{parent}: one worksheet per box",
-                  len(rep_one["sheets"]), len(boxes))
-            # A single inverter's tabs name the box alone, in natural order.
-            check(f"{parent}: tabs are the bare box names",
-                  [x["name"] for x in rep_one["sheets"]],
-                  [f"SMB{i}" for i in range(1, len(boxes) + 1)])
-            check(f"{parent}: Equipment is the parent inverter",
-                  {x["equipment"] and site.smb_parent(x["equipment"])
-                   for x in rep_one["sheets"]}, {parent})
+        # ── One workbook, four worksheets, one per inverter ───────────────────
+        check("the four inverter groups", [n for n, _ in site.SMB_GROUPS],
+              ["ICR1_INV1", "ICR1_INV2", "ICR2_INV1", "ICR2_INV2"])
+        check("each names a real inverter",
+              [t for _, t in site.SMB_GROUPS], site.INVERTERS)
+        check("a box maps to its inverter's worksheet",
+              [site.smb_group_name(t) for t in
+               ("ICR1_INVERTER1_SMB1", "ICR1_INVERTER2_SMB17", "ICR2_INVERTER2_SMB13")],
+              ["ICR1_INV1", "ICR1_INV2", "ICR2_INV2"])
 
-        # A tab is qualified only where the same box NUMBER is claimed by more
-        # than one selected group, and then by as little as separates them.
-        def tabs_for(*tables):
-            return [n for n, _ in site.smb_sheets(list(tables))]
-
-        check("numbers that do not clash keep the bare name, even across rooms",
-              tabs_for("ICR1_INVERTER1_SMB1", "ICR2_INVERTER1_SMB5"), ["SMB1", "SMB5"])
-        check("the same number from two rooms is still just the box",
-              tabs_for("ICR1_INVERTER1_SMB1", "ICR2_INVERTER1_SMB1"),
-              ["SMB1", "SMB1"])
-        check("and from two inverters of one room",
-              tabs_for("ICR1_INVERTER1_SMB1", "ICR1_INVERTER2_SMB1"),
-              ["SMB1", "SMB1"])
-        check("no name carries a room or inverter, whatever the selection",
-              [n for n in tabs_for(*smb_tables) if "ICR" in n or "INV" in n], [])
-
-        # Writing them is where a duplicate has to be settled, because Excel
-        # cannot hold two sheets of one name. The counter safe_sheet_name adds
-        # is the only text that may follow the box number.
-        from app.services.report_excel import safe_sheet_name as _ssn
-        used_names: set = set()
-        titles = [_ssn(n, used_names) for n, _ in site.smb_sheets(smb_tables)]
-        check("all sixty written titles are unique", len(set(titles)), 60)
-        check("and none of them names a room or inverter",
-              [t for t in titles if "ICR" in t or "INV" in t], [])
-        check("the first inverter's seventeen are the plain names",
-              titles[:17], [f"SMB{i}" for i in range(1, 18)])
-        check("one inverter: every tab is the box alone",
-              tabs_for(*per_inv["ICR2_INVERTER1"]),
-              [f"SMB{i}" for i in range(1, 14)])
-
-        # Select All names sixty boxes, of which only seventeen numbers exist,
-        # so the raw names repeat by design — uniqueness is settled when the
-        # sheets are written, asserted above.
-        all_tabs = tabs_for(*smb_tables)
-        check("Select All names sixty boxes", len(all_tabs), 60)
-        check("drawn from seventeen box numbers", len(set(all_tabs)), 17)
-        check("every name is inside Excel's 31-character limit",
-              max(len(n) for n in all_tabs) <= 31, True)
-
-        mixed_boxes = per_inv["ICR1_INVERTER1"][:2] + per_inv["ICR2_INVERTER1"][:2]
-        req_mix = ReportDataRequest(
-            equipment_type="SMB", equipment_id=mixed_boxes[0], equipment_ids=mixed_boxes,
-            tags=["DC_POWER"], from_datetime="2026-11-13T10:00:00",
-            to_datetime="2026-11-13T12:00:00", interval="hourly",
-            agg_function="avg", page=1, page_size=10000)
-        _, _, rep_mix = w4.build_smbs(req_mix)
-        check("two inverters: a worksheet per selected box", len(rep_mix["sheets"]), 4)
-        check("their tabs are the box numbers",
-              [x["name"] for x in rep_mix["sheets"]],
-              ["SMB1", "SMB2", "SMB1", "SMB2"])
-        check("each sheet keeps its own parent in the metadata",
-              [site.smb_parent(x["equipment"]) for x in rep_mix["sheets"]],
-              ["ICR1_INVERTER1", "ICR1_INVERTER1", "ICR2_INVERTER1", "ICR2_INVERTER1"])
-        check("and the Equipment column keeps the full identifier",
-              [x["equipment"] for x in rep_mix["sheets"]], mixed_boxes)
-
-        # ── One workbook per control room ─────────────────────────────────────
-        def by_room(tables):
+        def smb_book(tables):
             r = ReportDataRequest(
                 equipment_type="SMB", equipment_id=tables[0], equipment_ids=tables,
                 tags=["DC_POWER"], from_datetime="2026-11-13T10:00:00",
                 to_datetime="2026-11-13T12:00:00", interval="hourly",
-                agg_function="avg", page=1, page_size=100000)
-            return w4.build_smbs_by_room(r)
+                agg_function="avg", page=1, page_size=200000)
+            return w4.build_smbs(r)
 
-        one_room = by_room(per_inv["ICR1_INVERTER1"])
-        check("boxes in one room give one workbook", len(one_room), 1)
-        check("named for that room", one_room[0][1].startswith("ICR1_Report_"), True)
-        check("its tabs are the plain box names",
-              [x["name"] for x in one_room[0][2]["sheets"]],
-              [f"SMB{i}" for i in range(1, 18)])
+        _, all_name, all_rep = smb_book(smb_tables)
+        check("one workbook", all_name.startswith("Meenakshi_SMB_Report_"), True)
+        check("exactly four worksheets", len(all_rep["sheets"]), 4)
+        check("named for the inverters, in plant order",
+              [x["name"] for x in all_rep["sheets"]],
+              ["ICR1_INV1", "ICR1_INV2", "ICR2_INV1", "ICR2_INV2"])
+        check("every box on its own inverter's sheet",
+              [x["box_count"] for x in all_rep["sheets"]], [17, 17, 13, 13])
+        check("no sheet carries a box from another inverter",
+              [x["name"] for x in all_rep["sheets"]
+               if any(site.smb_group_name(b) != x["name"] for b in x["boxes"])], [])
+        check("the Equipment row names the inverter",
+              [x["equipment"] for x in all_rep["sheets"]], site.INVERTERS)
+        check("all sixty boxes accounted for",
+              sum(x["box_count"] for x in all_rep["sheets"]), 60)
 
-        two_rooms = by_room(per_inv["ICR1_INVERTER1"] + per_inv["ICR2_INVERTER1"])
-        check("boxes in both rooms give two workbooks", len(two_rooms), 2)
-        check("named for their rooms",
-              [f.startswith("ICR1_Report_") for _, f, _ in two_rooms[:1]]
-              + [f.startswith("ICR2_Report_") for _, f, _ in two_rooms[1:]], [True, True])
-        # Neither workbook can hold the other's data: they are built from
-        # disjoint table lists, so the check is on the tables themselves.
-        for (_, fname, rep) in two_rooms:
-            room = fname.split("_")[0]
-            check(f"{room} workbook reads only {room} tables",
-                  [x["equipment"] for x in rep["sheets"]
-                   if not str(x["equipment"]).startswith(room)], [])
-        check("worksheet counts match the boxes selected per room",
-              [len(r[2]["sheets"]) for r in two_rooms], [17, 13])
+        # A partial selection carries only what was chosen, and the untouched
+        # inverters keep their worksheet.
+        _, _, part_rep = smb_book(["ICR1_INVERTER1_SMB1", "ICR1_INVERTER1_SMB2",
+                                   "ICR2_INVERTER2_SMB5"])
+        check("still four worksheets", len(part_rep["sheets"]), 4)
+        check("only the chosen boxes appear",
+              [x["box_count"] for x in part_rep["sheets"]], [2, 0, 0, 1])
+        check("and they are exactly the ones chosen",
+              sorted(b for x in part_rep["sheets"] for b in x["boxes"]),
+              ["ICR1_INVERTER1_SMB1", "ICR1_INVERTER1_SMB2", "ICR2_INVERTER2_SMB5"])
 
-        partial = by_room(per_inv["ICR1_INVERTER1"][:3] + per_inv["ICR2_INVERTER2"][:4])
-        check("a partial selection carries only what was chosen",
-              [len(r[2]["sheets"]) for r in partial], [3, 4])
-        check("and no unselected box sneaks in",
-              sorted(x["equipment"] for r in partial for x in r[2]["sheets"]),
-              sorted(per_inv["ICR1_INVERTER1"][:3] + per_inv["ICR2_INVERTER2"][:4]))
-
-        every = by_room(smb_tables)
-        check("Select All gives two workbooks", len(every), 2)
-        check("holding 34 and 26 boxes — both inverters of each room",
-              [len(r[2]["sheets"]) for r in every], [34, 26])
+        # One inverter selected: its sheet fills, the other three stay empty.
+        _, _, one_rep = smb_book(per_inv["ICR1_INVERTER1"])
+        check("one inverter fills one sheet",
+              [x["box_count"] for x in one_rep["sheets"]], [17, 0, 0, 0])
+        check("the other three carry no rows",
+              [x["records"] for x in one_rep["sheets"][1:]], [0, 0, 0])
 
         sreq = ReportDataRequest(
             equipment_type="SMB", equipment_id=sheets[0][1],
@@ -816,21 +751,25 @@ def test_live():
             from_datetime="2026-11-14T00:00:00", to_datetime="2026-11-14T23:59:59",
             interval="raw", agg_function="avg")
         sdata, sfilename, sreport = w4.build_smbs(sreq)
-        check("two boxes selected gives two sheets", len(sreport["sheets"]), 2)
+        check("always the four inverter worksheets", len(sreport["sheets"]), 4)
         check("smb filename", sfilename.startswith("Meenakshi_SMB_Report_")
               and sfilename.endswith(".xlsx"), True)
         # 2026-11-14 holds one retransmitted poll per table: 1,440 source rows
         # must export as 1,439.
-        first = sreport["sheets"][0]
-        check("selected box: duplicate removed", first["quality"]["duplicate_records"], 1)
-        check("selected box: source rows", first["quality"]["source_records"], 1440)
-        check("selected box: rows exported", first["records"], 1439)
+        # 2026-11-14 holds one retransmitted poll per table, so each of the two
+        # selected boxes contributes 1,440 source rows and exports 1,439.
+        totals = sreport["quality"]
+        check("both boxes' source rows", totals["source_records"], 2880)
+        check("one duplicate removed from each", totals["duplicate_records"], 2)
+        check("rows exported across the workbook",
+              sum(x["records"] for x in sreport["sheets"]), 2878)
 
         try:
             from openpyxl import load_workbook as _lw1
             import io as _io1
             swb = _lw1(_io1.BytesIO(sdata))
-            check("the workbook opens with those two worksheets", len(swb.sheetnames), 2)
+            check("the workbook opens with the four inverter worksheets",
+                  swb.sheetnames, ["ICR1_INV1", "ICR1_INV2", "ICR2_INV1", "ICR2_INV2"])
             # Heading on every SMB sheet too.
             check("heading on every SMB sheet",
                   sorted({(swb[n].cell(1, 1).value, swb[n].cell(2, 1).value)

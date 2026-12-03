@@ -712,11 +712,9 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
     elif eq_type == "SMB":
         _require_known(set(EQUIPMENT_REGISTRY["SMB"].get("tables") or []),
                        "combiner boxes")
-        # One workbook per CONTROL ROOM: ICR1_Report.xlsx and ICR2_Report.xlsx.
-        # Selecting boxes from one room gives one file, from both gives two, and
-        # neither can hold a row from the other because they are built from
-        # disjoint table lists.
-        built = workbook_layouts.build_smbs_by_room(req)
+        # ONE workbook, four worksheets — one per inverter, each holding that
+        # inverter's selected combiner boxes.
+        built = [workbook_layouts.build_smbs(req)]
     elif site.is_grouped_type(eq_type):
         # The identifier is a control room, so the check is against those (a bay
         # table is still accepted and maps back to the room that owns it).

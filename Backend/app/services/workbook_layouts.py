@@ -448,6 +448,344 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
     return data, filename, report
 
 
+# ── The SMB report: one worksheet per INVERTER ─────────────────────────────
+#
+# One workbook, four worksheets, one per inverter group:
+#
+#     ICR1_INV1 · ICR1_INV2 · ICR2_INV1 · ICR2_INV2
+#
+# A worksheet holds EVERY selected combiner box that hangs off that inverter —
+# ICR1's seventeen, ICR2's thirteen — stacked into one table, each row naming
+# its own box in the Equipment column. Not one worksheet per box: a box is a
+# group of rows, not a sheet.
+#
+# Always all four, in plant order. An inverter with nothing selected keeps its
+# worksheet and says so, so the workbook's shape never depends on the choice.
+#
+# Rows are ordered by box and then by timestamp, so each box reads as one
+# continuous block rather than interleaved with its neighbours.
+#
+# A LAYOUT, not an implementation: rows come from `_fetch_one`, the sheet from
+# `report_excel`, the columns from `units`, the duplicate counts from
+# `data_quality`, exactly as every other report here.
+
+SMB_NOT_SELECTED = "No data available \u2014 no {sheet} combiner box was selected."
+SMB_NO_RECORDS   = ("No data available \u2014 {sheet} returned no records for "
+                    "{frm} to {to}.")
+
+# A worksheet now stacks a whole inverter's boxes, so its budget is the sheet's,
+# not one box's: seventeen boxes over a day at one-minute cadence is ~24,500
+# rows. Excel's own limit is 1,048,576.
+SMB_SHEET_ROW_BUDGET = 200_000
+
+
+def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
+    """One workbook, one worksheet per inverter. Returns (bytes, filename, report)."""
+    import io
+
+    t0 = time.perf_counter()
+    from_dt  = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    to_dt    = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
+    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
+    interval_label = intervals.interval_label(req.interval)
+    agg_label      = intervals.agg_label(req.interval, req.agg_function)
+    generated_at   = datetime.now()
+
+    registry = EQUIPMENT_REGISTRY.get("SMB") or {}
+    known    = set(registry.get("tables") or [])
+
+    asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+    selected = [e for e in asked if e in known]
+    unknown  = [e for e in asked if e not in known]
+    if not selected and not unknown:
+        selected = sorted(known, key=site._natural)
+
+    # Each box on the worksheet of the inverter it hangs off. A box the user did
+    # not select is simply absent; nothing is added back.
+    per_group: Dict[str, List[str]] = {name: [] for name, _ in site.SMB_GROUPS}
+    for table in sorted(selected, key=site._natural):
+        group = site.smb_group_name(table)
+        if group in per_group:
+            per_group[group].append(table)
+
+    if progress:
+        progress(2, f"Reading {len(selected)} combiner box(es)…")
+
+    fetched: Dict[str, dict] = {}
+    if selected:
+        with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
+            futures = {
+                pool.submit(_fetch_one, "SMB", table, list(req.tags or []),
+                            from_dt, to_dt, interval, agg, SMB_SHEET_ROW_BUDGET): table
+                for table in selected
+            }
+            done = 0
+            for fut in as_completed(futures):
+                table = futures[fut]
+                fetched[table] = fut.result()
+                done += 1
+                if progress:
+                    progress(2 + int(done / len(selected) * 70), f"Read {done}/{len(selected)}")
+
+    buf = io.BytesIO()
+    wb  = xlsxwriter.Workbook(buf, {"constant_memory": True, "in_memory": True})
+    fmt = report_excel.make_formats(wb)
+    used: set = set()
+
+    report = {
+        "layout": "smb", "sheets": [], "errors": [], "truncated": [],
+        "unknown_equipment": unknown,
+        "generated_at": generated_at.isoformat(timespec="seconds"),
+    }
+    if unknown:
+        report["errors"].append({
+            "sheet": "", "equipment": ", ".join(unknown),
+            "error": ("Not one of this plant's combiner box tables; left out of the "
+                      "workbook rather than mapped onto another box."),
+        })
+
+    all_quality: List[dict] = []
+    registry_tags = list(registry.get("tags") or {})
+
+    for idx, (sheet_name, inverter) in enumerate(site.SMB_GROUPS):
+        boxes = per_group.get(sheet_name) or []
+        columns = ["timestamp", "_equipment"]
+        rows: List[dict] = []
+        qualities: List[dict] = []
+        truncated = False
+
+        # Box by box, in order, so each reads as one continuous block.
+        for table in boxes:
+            got = fetched.get(table) or {}
+            if got.get("error"):
+                report["errors"].append({"sheet": sheet_name, "equipment": table,
+                                         "error": got["error"]})
+                continue
+            result = got.get("result") or {}
+            if got.get("quality"):
+                qualities.append(got["quality"])
+            for col in result.get("columns", []):
+                if col != "timestamp" and col not in columns:
+                    columns.append(col)
+            for row in result.get("rows", []):
+                if len(rows) >= SMB_SHEET_ROW_BUDGET:
+                    truncated = True
+                    break
+                # NULL stays NULL — a missing reading must not become 0.
+                rows.append({"_equipment": table, **row})
+            if truncated:
+                break
+
+        if truncated:
+            report["truncated"].append(sheet_name)
+        if len(columns) == 2:
+            columns += [t for t in (req.tags or []) if t in registry_tags]
+
+        all_quality.extend(qualities)
+        q = data_quality.combine(qualities) if qualities else None
+
+        meta_fields = _meta_block("SMB", inverter, req, interval_label,
+                                  agg_label, generated_at)
+        message = (SMB_NO_RECORDS if boxes else SMB_NOT_SELECTED).format(
+            sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
+
+        report_excel.write_report_sheet(
+            wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
+            {"subtitle": f"{sheet_name} — Combiner Box Data Report",
+             "meta_fields": meta_fields},
+            columns, rows, units.header_of, nodata_message=message,
+        )
+        report["sheets"].append({
+            "name": sheet_name, "equipment": inverter, "selected": bool(boxes),
+            "boxes": boxes, "box_count": len(boxes),
+            "records": len(rows), "truncated": truncated,
+            "columns": [c for c in columns if c != "timestamp"],
+            "quality": q,
+        })
+        if progress:
+            progress(74 + int((idx + 1) / len(site.SMB_GROUPS) * 24),
+                     f"Wrote {sheet_name} ({len(rows):,} records)")
+
+    wb.close()
+    data = buf.getvalue()
+
+    report["quality"] = data_quality.combine(all_quality) if all_quality else None
+    report["row_budget_per_sheet"] = SMB_SHEET_ROW_BUDGET
+    filename = f"Meenakshi_SMB_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+
+    logger.info("SMB workbook | sheets=%s | boxes=%d | rows=%d | %d bytes | %.0f ms",
+                {x["name"]: x["box_count"] for x in report["sheets"]},
+                len(selected), sum(x["records"] for x in report["sheets"]),
+                len(data), (time.perf_counter() - t0) * 1000)
+    if progress:
+        progress(100, "Workbook ready.")
+    return data, filename, report
+
+
+# ── The Inverter report: one worksheet per inverter ──────────────────────────
+#
+# A different layout from `build` above, and deliberately so. `build` puts one
+# worksheet per equipment CATEGORY; the Inverter report puts one worksheet per
+# INVERTER, named as the plant's own paperwork names them:
+#
+#     ICR1_Inverter_1 | ICR1_Inverter_2 | ICR2_Inverter_1 | ICR2_Inverter_2
+#
+# Always all four, in that order, whatever was selected. An inverter the report
+# does not cover keeps its worksheet and says why it is empty.
+#
+# It is a second LAYOUT, not a second implementation: the rows still come from
+# `_fetch_one` below, the sheet is still rendered by `report_excel`, the units
+# still come from `units.py` and the duplicate statistics still from
+# `data_quality.py`. Nothing about reading or deduplicating the data is repeated
+# here.
+
+INVERTER_NOT_SELECTED = ("No data available — {sheet} was not selected for this "
+                         "report.")
+INVERTER_NO_RECORDS   = ("No data available — {sheet} returned no records for "
+                         "{frm} to {to}.")
+
+
+def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
+    """One workbook, one worksheet per inverter. Returns (bytes, filename, report)."""
+    import io
+
+    t0 = time.perf_counter()
+    from_dt  = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    to_dt    = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
+    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
+    interval_label = intervals.interval_label(req.interval)
+    agg_label      = intervals.agg_label(req.interval, req.agg_function)
+    generated_at   = datetime.now()
+
+    known    = {tbl for _, tbl in site.INVERTER_SHEETS}
+    # Only the identifiers the user actually chose, and only ones that are real
+    # inverter tables — an unknown identifier is reported, never silently mapped
+    # onto some other device.
+    asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+    selected = [e for e in asked if e in known]
+    unknown  = [e for e in asked if e not in known]
+
+    if progress:
+        progress(2, f"Reading {len(selected)} inverter(s)…")
+
+    fetched: Dict[str, dict] = {}
+    if selected:
+        with ThreadPoolExecutor(max_workers=min(_FETCH_WORKERS, len(selected))) as pool:
+            futures = {
+                pool.submit(_fetch_one, "Inverter", table, list(req.tags or []),
+                            from_dt, to_dt, interval, agg, SHEET_ROW_BUDGET): table
+                for table in selected
+            }
+            done = 0
+            for fut in as_completed(futures):
+                table = futures[fut]
+                fetched[table] = fut.result()
+                done += 1
+                if progress:
+                    progress(2 + int(done / len(selected) * 70), f"Read {done}/{len(selected)}")
+
+    buf = io.BytesIO()
+    wb  = xlsxwriter.Workbook(buf, {"constant_memory": True, "in_memory": True})
+    fmt = report_excel.make_formats(wb)
+    used: set = set()
+
+    report = {
+        "layout": "inverter",
+        "sheets": [], "errors": [], "truncated": [],
+        "unknown_equipment": unknown,
+        "generated_at": generated_at.isoformat(timespec="seconds"),
+    }
+    if unknown:
+        report["errors"].append({
+            "sheet": "", "equipment": ", ".join(unknown),
+            "error": ("Not one of this plant's four inverter tables; left out of "
+                      "the workbook rather than mapped onto another device."),
+        })
+
+    all_quality: List[dict] = []
+
+    for idx, (sheet_name, table) in enumerate(site.INVERTER_SHEETS):
+        is_selected = table in selected
+        got     = fetched.get(table) or {}
+        result  = got.get("result") or {}
+        quality = got.get("quality")
+        rows    = list(result.get("rows", []))
+        truncated = False
+        if len(rows) > SHEET_ROW_BUDGET:
+            rows = rows[:SHEET_ROW_BUDGET]
+            truncated = True
+            report["truncated"].append(sheet_name)
+
+        if got.get("error"):
+            report["errors"].append({"sheet": sheet_name, "equipment": table,
+                                     "error": got["error"]})
+
+        # One worksheet, one inverter — so the equipment is named in the metadata
+        # and does not need a column of its own.
+        #
+        # A worksheet with no rows still carries the header row for the tags that
+        # were asked for, rather than a lone Timestamp column: the reader can then
+        # see what the report covered. The tags are narrowed to columns this
+        # inverter's table actually has, from the registry the schema built, so no
+        # column is shown that does not exist.
+        columns = [c for c in (result.get("columns") or [])]
+        if not columns:
+            real = set((EQUIPMENT_REGISTRY.get("Inverter") or {}).get("tags") or {})
+            columns = ["timestamp"] + [t for t in (req.tags or []) if t in real]
+        if quality:
+            all_quality.append(quality)
+
+        # The worksheet's metadata block: these seven fields and nothing else.
+        #
+        # Plant and Location are deliberately absent — the plant is already named
+        # in the title at A1, so repeating it here was duplication. Record counts
+        # and the duplicate statistics are absent too: they are not part of the
+        # report an engineer reads, and they still travel in full in the API
+        # response (`quality`, per sheet and in total), which is what the frontend
+        # reports and what the stored report index records. Nothing is merely
+        # hidden; these rows are never written.
+        #
+        # `report_excel.write_report_sheet` derives the header row from the length
+        # of this list, so shortening it moves the table up rather than leaving a
+        # gap.
+        meta_fields = _meta_block("Inverter", table, req, interval_label,
+                                  agg_label, generated_at)
+
+        message = (INVERTER_NO_RECORDS if is_selected else INVERTER_NOT_SELECTED).format(
+            sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
+
+        report_excel.write_report_sheet(
+            wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
+            {"subtitle": f"{sheet_name} — Inverter Data Report", "meta_fields": meta_fields},
+            columns, rows, units.header_of, nodata_message=message,
+        )
+        report["sheets"].append({
+            "name": sheet_name, "equipment": table, "selected": is_selected,
+            "records": len(rows), "truncated": truncated,
+            "columns": [c for c in columns if c != "timestamp"],
+            "quality": quality,
+        })
+        if progress:
+            progress(74 + int((idx + 1) / len(site.INVERTER_SHEETS) * 24),
+                     f"Wrote {sheet_name} ({len(rows):,} records)")
+
+    wb.close()
+    data = buf.getvalue()
+
+    report["quality"] = data_quality.combine(all_quality) if all_quality else None
+    report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
+    filename = f"Meenakshi_Inverter_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+
+    logger.info("Inverter workbook | sheets=%s | %d bytes | %.0f ms",
+                {s["name"]: s["records"] for s in report["sheets"]},
+                len(data), (time.perf_counter() - t0) * 1000)
+    if progress:
+        progress(100, "Workbook ready.")
+    return data, filename, report
+
+
 # ── The SMB report: one worksheet per combiner box ──────────────────────────
 #
 # Sixty worksheets in one workbook, named for the whole hierarchy so a sheet
@@ -479,229 +817,6 @@ SMB_NO_RECORDS   = ("No data available — {sheet} returned no records for "
 # Sixty sheets at once, so the per-sheet share of the budget is smaller than the
 # inverter report's. A day at one-minute cadence is 1,440 rows, well inside this.
 SMB_SHEET_ROW_BUDGET = 20_000
-
-
-def build_smbs_by_room(req, progress: Optional[Callable[[int, str], None]] = None):
-    """One workbook PER CONTROL ROOM. Returns [(bytes, filename, report), …].
-
-    Selecting boxes in one room gives one workbook; selecting across both gives
-    two, ICR1_Report and ICR2_Report. They are built from disjoint table lists,
-    so neither can hold a row belonging to the other - the separation is in what
-    each workbook is built from, not in how its sheets are labelled.
-
-    Splitting this way also lets a tab be the box number alone in the common
-    case. It does not remove every clash: ICR1 has TWO inverters, each with its
-    own SMB1 to SMB17, so an ICR1 workbook covering both still has repeated
-    numbers and `safe_sheet_name` appends a counter to the second. Only one
-    workbook per INVERTER would avoid that entirely.
-
-    A selection with no recognisable room falls back to a single workbook, so
-    nothing is lost.
-    """
-    import copy
-
-    asked = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
-    by_room: Dict[str, List[str]] = {}
-    for table in asked:
-        parent = site.smb_parent(table)
-        room = parent.split("_")[0] if parent else ""
-        by_room.setdefault(room, []).append(table)
-
-    if not by_room or list(by_room) == [""]:
-        return [build_smbs(req, progress)]
-
-    out = []
-    for room in sorted(by_room):
-        tables = by_room[room]
-        sub = copy.copy(req)
-        sub.equipment_ids = tables
-        sub.equipment_id = tables[0]
-        data, filename, report = build_smbs(sub, progress)
-        report["group"] = room
-        # Rebuild the name now the room is known.
-        stamp = report["generated_at"].replace("T", "_").replace(":", "-")
-        filename = f"{room}_Report_{stamp}.xlsx" if room else filename
-        out.append((data, filename, report))
-    return out
-
-
-def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
-    """One workbook, one worksheet per combiner box. Returns (bytes, filename, report)."""
-    import io
-
-    t0 = time.perf_counter()
-    from_dt  = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
-    to_dt    = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
-    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
-    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
-    interval_label = intervals.interval_label(req.interval)
-    agg_label      = intervals.agg_label(req.interval, req.agg_function)
-    generated_at   = datetime.now()
-
-    registry = EQUIPMENT_REGISTRY.get("SMB") or {}
-    known    = set(registry.get("tables") or [])
-
-    asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
-    selected = [e for e in asked if e in known]
-    unknown  = [e for e in asked if e not in known]
-
-    # The workbook holds the boxes that were SELECTED, so an inverter with 17
-    # gives 17 worksheets and one with 13 gives 13. Nothing counts the boxes in
-    # advance: the list is whatever the selection resolved to.
-    #
-    # It used to build all sixty every time and mark the rest "not selected",
-    # which made a single inverter's report a 60-tab workbook with 43 empty
-    # sheets in it.
-    all_sheets = site.smb_sheets(selected or sorted(known, key=site._natural))
-
-    if progress:
-        progress(2, f"Reading {len(selected)} combiner box(es)…")
-
-    fetched: Dict[str, dict] = {}
-    if selected:
-        with ThreadPoolExecutor(max_workers=_FETCH_WORKERS) as pool:
-            futures = {
-                pool.submit(_fetch_one, "SMB", table, list(req.tags or []),
-                            from_dt, to_dt, interval, agg, SMB_SHEET_ROW_BUDGET): table
-                for table in selected
-            }
-            done = 0
-            for fut in as_completed(futures):
-                table = futures[fut]
-                fetched[table] = fut.result()
-                done += 1
-                if progress:
-                    progress(2 + int(done / len(selected) * 70), f"Read {done}/{len(selected)}")
-
-    buf = io.BytesIO()
-    wb  = xlsxwriter.Workbook(buf, {"constant_memory": True, "in_memory": True})
-    fmt = report_excel.make_formats(wb)
-    used: set = set()
-
-    report = {
-        "layout": "smb",
-        "sheets": [], "errors": [], "truncated": [],
-        "unknown_equipment": unknown,
-        "generated_at": generated_at.isoformat(timespec="seconds"),
-    }
-    if unknown:
-        report["errors"].append({
-            "sheet": "", "equipment": ", ".join(unknown),
-            "error": ("Not one of this plant's combiner box tables; left out of the "
-                      "workbook rather than mapped onto another box."),
-        })
-
-    all_quality: List[dict] = []
-    # Only used when a sheet came back with nothing, so the header row can still
-    # show the columns the report asked for.
-    registry_tags = set(registry.get("tags") or {})
-
-    for idx, (sheet_name, table) in enumerate(all_sheets):
-        is_selected = True            # the workbook holds only selected boxes
-        got     = fetched.get(table) or {}
-        result  = got.get("result") or {}
-        quality = got.get("quality")
-        rows    = list(result.get("rows", []))
-        truncated = False
-        if len(rows) > SMB_SHEET_ROW_BUDGET:
-            rows = rows[:SMB_SHEET_ROW_BUDGET]
-            truncated = True
-            report["truncated"].append(sheet_name)
-
-        if got.get("error"):
-            report["errors"].append({"sheet": sheet_name, "equipment": table,
-                                     "error": got["error"]})
-
-        # The equipment is named in a column as well as in the metadata, so a row
-        # copied out of the sheet still says which box it came from.
-        columns = ["timestamp", "_equipment"]
-        for col in (result.get("columns") or []):
-            if col != "timestamp" and col not in columns:
-                columns.append(col)
-        if len(columns) == 2:
-            columns += [t for t in (req.tags or []) if t in registry_tags]
-        # NULL stays NULL — a missing reading must not become 0. The renderer
-        # writes an em dash for None.
-        rows = [{"_equipment": table, **r} for r in rows]
-
-        if quality:
-            all_quality.append(quality)
-
-        # The Equipment row names the PARENT INVERTER, not the box: the tab
-        # already says which box it is, and the useful context is which inverter
-        # it hangs off. Derived from the table's own name, so nothing is listed.
-        meta_fields = _meta_block("SMB", site.smb_parent(table) or table,
-                                  req, interval_label, agg_label, generated_at)
-
-        message = (SMB_NO_RECORDS if is_selected else SMB_NOT_SELECTED).format(
-            sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
-
-        report_excel.write_report_sheet(
-            wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
-            {"subtitle": f"{sheet_name} — Combiner Box Data Report",
-             "meta_fields": meta_fields},
-            columns, rows, units.header_of, nodata_message=message,
-        )
-        report["sheets"].append({
-            "name": sheet_name, "equipment": table, "selected": is_selected,
-            "records": len(rows), "truncated": truncated,
-            "columns": [c for c in columns if c != "timestamp"],
-            "quality": quality,
-        })
-        if progress and (idx % 10 == 9 or idx == len(all_sheets) - 1):
-            progress(74 + int((idx + 1) / max(len(all_sheets), 1) * 24),
-                     f"Wrote {idx + 1}/{len(all_sheets)} worksheets")
-
-    wb.close()
-    data = buf.getvalue()
-
-    report["quality"] = data_quality.combine(all_quality) if all_quality else None
-    report["row_budget_per_sheet"] = SMB_SHEET_ROW_BUDGET
-    # A workbook holding one control room's boxes is named for that room, as
-    # ICR1_Report.xlsx. The timestamp keeps a later export from colliding with
-    # an earlier one; report_store would rename a collision anyway, but a name
-    # that already differs is easier to read in the folder.
-    stamp = generated_at.strftime('%Y-%m-%d_%H-%M-%S')
-    room = report.get("group") or ""
-    filename = (f"{room}_Report_{stamp}.xlsx" if room
-                else f"Meenakshi_SMB_Report_{stamp}.xlsx")
-
-    logger.info("SMB workbook | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
-                len(report["sheets"]),
-                sum(1 for s in report["sheets"] if s["records"]),
-                sum(s["records"] for s in report["sheets"]),
-                len(data), (time.perf_counter() - t0) * 1000)
-    if progress:
-        progress(100, "Workbook ready.")
-    return data, filename, report
-
-
-# ── The bay report: one worksheet per item of a control room ────────────────
-#
-# Used by the two equipment types that are reported per control room rather
-# than per table — MFM and IDT. The picker offers the rooms, and each becomes
-# its own equipment's worksheets:
-#
-#   MFM  ICR1 (13)  ACDB · INC1_MFM · INC2_MFM · OG_MFM · OG_ANNUNCIATOR
-#                   OG_RELAY · OG_VCB · IC1_ANNUNCIATOR · IC2_ANNUNCIATOR
-#                   IC1_RELAY · IC2_RELAY · IC1_VCB · IC2_VCB
-#        ICR2 (5)   ACDB · ICOG_MFM · ICOG_ANNUNCIATOR · ICOG_RELAY · ICOG_VCB
-#   IDT  ICR1 (1)   IDT
-#        ICR2 (1)   IDT
-#
-# One type only: an MFM export has no Inverter, SMB or IDT sheet, and an IDT
-# export has none of the others. With more than one room selected the names are
-# prefixed (ICR1_ACDB, ICR2_ACDB; ICR1_IDT, ICR2_IDT) so none can be confused.
-#
-# A fourth LAYOUT, not a fourth implementation — rows from `_fetch_one`, sheets
-# from `report_excel`, columns named by `units`, duplicates measured by
-# `data_quality`, exactly as the other three.
-#
-# One worksheet is one table, so ICR1 and ICR2 measurements cannot mix. Each
-# sheet carries that equipment's OWN columns: a bay's tables measure very
-# different things - 32 electrical channels on a meter, 6 contacts on a relay,
-# 4 temperatures on a transformer - and a shared header would promise columns
-# most of them do not have.
 
 
 BAY_NOT_SELECTED = "No data available — {sheet} was not selected for this report."
