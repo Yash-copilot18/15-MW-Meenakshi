@@ -702,8 +702,35 @@ def test_live():
                   {x["equipment"] and site.smb_parent(x["equipment"])
                    for x in rep_one["sheets"]}, {parent})
 
-        # Boxes from more than one inverter share a workbook, so a bare SMB1
-        # would mean several boxes: each tab is qualified instead.
+        # A tab is qualified only where the same box NUMBER is claimed by more
+        # than one selected group, and then by as little as separates them.
+        def tabs_for(*tables):
+            return [n for n, _ in site.smb_sheets(list(tables))]
+
+        check("numbers that do not clash keep the bare name, even across rooms",
+              tabs_for("ICR1_INVERTER1_SMB1", "ICR2_INVERTER1_SMB5"), ["SMB1", "SMB5"])
+        check("a number claimed by two rooms is qualified by the room",
+              tabs_for("ICR1_INVERTER1_SMB1", "ICR2_INVERTER1_SMB1"),
+              ["ICR1_SMB1", "ICR2_SMB1"])
+        check("a number claimed by two inverters of ONE room needs the inverter",
+              tabs_for("ICR1_INVERTER1_SMB1", "ICR1_INVERTER2_SMB1"),
+              ["ICR1_INV1_SMB1", "ICR1_INV2_SMB1"])
+        check("only the clashing number is qualified",
+              sorted(tabs_for("ICR1_INVERTER1_SMB3", "ICR2_INVERTER2_SMB3",
+                              "ICR1_INVERTER1_SMB9")),
+              ["ICR1_SMB3", "ICR2_SMB3", "SMB9"])
+        check("one inverter: every tab is the box alone",
+              tabs_for(*per_inv["ICR2_INVERTER1"]),
+              [f"SMB{i}" for i in range(1, 14)])
+
+        # Select All: every number is claimed by both rooms and by both of
+        # ICR1's inverters, so every tab carries its parent — and all 60 differ.
+        all_tabs = tabs_for(*smb_tables)
+        check("Select All gives 60 unique tabs",
+              (len(all_tabs), len(set(all_tabs))), (60, 60))
+        check("every tab is inside Excel's 31-character limit",
+              max(len(n) for n in all_tabs) <= 31, True)
+
         mixed_boxes = per_inv["ICR1_INVERTER1"][:2] + per_inv["ICR2_INVERTER1"][:2]
         req_mix = ReportDataRequest(
             equipment_type="SMB", equipment_id=mixed_boxes[0], equipment_ids=mixed_boxes,
@@ -712,12 +739,14 @@ def test_live():
             agg_function="avg", page=1, page_size=10000)
         _, _, rep_mix = w4.build_smbs(req_mix)
         check("two inverters: a worksheet per selected box", len(rep_mix["sheets"]), 4)
-        check("and every tab is qualified",
+        check("their tabs are qualified by room",
               [x["name"] for x in rep_mix["sheets"]],
-              ["ICR1_INV1_SMB1", "ICR1_INV1_SMB2", "ICR2_INV1_SMB1", "ICR2_INV1_SMB2"])
+              ["ICR1_SMB1", "ICR1_SMB2", "ICR2_SMB1", "ICR2_SMB2"])
         check("each sheet keeps its own parent in the metadata",
               [site.smb_parent(x["equipment"]) for x in rep_mix["sheets"]],
               ["ICR1_INVERTER1", "ICR1_INVERTER1", "ICR2_INVERTER1", "ICR2_INVERTER1"])
+        check("and the Equipment column keeps the full identifier",
+              [x["equipment"] for x in rep_mix["sheets"]], mixed_boxes)
 
         sreq = ReportDataRequest(
             equipment_type="SMB", equipment_id=sheets[0][1],

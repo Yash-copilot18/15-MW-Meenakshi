@@ -352,14 +352,26 @@ def smb_sheets(tables: List[str]) -> List[tuple]:
     reads ICR1 Inverter 1's boxes, then ICR1 Inverter 2's, and so on, and SMB10
     follows SMB9 rather than SMB1.
 
-    A tab names the box alone - SMB1, SMB2, SMB17 - when every selected box
-    hangs off ONE inverter, because the sheet's Equipment row already names that
-    inverter and repeating it on seventeen tabs says nothing. With boxes from
-    more than one inverter in the same workbook a bare SMB1 would mean several
-    different boxes, so each tab is qualified with its parent instead.
+    A tab is named for the box alone - SMB1, SMB2, SMB17. That is what the tab
+    has to identify; which inverter it hangs off is in the sheet's own Equipment
+    row, and repeating it on seventeen tabs says nothing.
+
+    A name is qualified only where the same box NUMBER appears in more than one
+    selected group, because Excel cannot hold two sheets of one name, and then
+    by as little as separates them:
+
+      · the control room first  - ICR1_SMB1, ICR2_SMB1
+      · the inverter, when one room contributes the clash - ICR1_INV1_SMB1,
+        ICR1_INV2_SMB1, since both of ICR1's inverters have an SMB1
+
+    So selecting SMB1 of ICR1_INVERTER1 and SMB5 of ICR2_INVERTER1 still gives
+    plain SMB1 and SMB5: the numbers do not clash, so nothing needs qualifying.
 
     How many boxes there are is never assumed: the list is whatever the selected
     tables are, so an inverter with 17 gives 17 sheets and one with 13 gives 13.
+
+    The longest name this can produce is ICR1_INV1_SMB17, 15 characters, well
+    inside Excel's limit of 31.
     """
     out = []
     for table in tables or []:
@@ -367,9 +379,25 @@ def smb_sheets(tables: List[str]) -> List[tuple]:
         if m:
             out.append((m.group(1).upper(), int(m.group(2)), int(m.group(3)), table))
     out.sort(key=lambda r: (r[0], r[1], r[2]))
-    one_parent = len({(icr, inv) for icr, inv, _, _ in out}) <= 1
-    namer = smb_box_name if one_parent else smb_sheet_name
-    return [(namer(t), t) for _, _, _, t in out]
+
+    # Which box numbers are claimed by more than one room, and by more than one
+    # inverter within a room.
+    rooms_per_box: Dict[int, set] = {}
+    parents_per_box: Dict[int, set] = {}
+    for icr, inv, box, _ in out:
+        rooms_per_box.setdefault(box, set()).add(icr)
+        parents_per_box.setdefault(box, set()).add((icr, inv))
+
+    named = []
+    for icr, inv, box, table in out:
+        if len(parents_per_box[box]) == 1:
+            name = f"SMB{box}"                      # nothing else claims it
+        elif len(rooms_per_box[box]) == len(parents_per_box[box]):
+            name = f"{icr}_SMB{box}"                # one per room: the room is enough
+        else:
+            name = f"{icr}_INV{inv}_SMB{box}"       # two inverters of one room
+        named.append((name, table))
+    return named
 
 
 DGR_TODAY_GEN = {inv: f"{inv}_TODAY_GENERATION" for inv in INVERTERS}
