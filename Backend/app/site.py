@@ -223,18 +223,30 @@ def is_group(equipment_type: str, identifier: str) -> bool:
 def bay_sheets(equipment_type: str, groups: List[str]) -> List[tuple]:
     """[(worksheet name, table)] for the selected rooms, in bay order.
 
-    One room keeps its bay's short names. With more than one the names would
-    collide — every bay has an ACDB, every room an IDT — so each is prefixed
-    with its room.
+    A worksheet is named for its own equipment - OG_MFM, OG_VCB, IC1_RELAY -
+    because that is what the tab has to identify; which room it belongs to is in
+    the sheet's own Equipment row.
+
+    Only a name that two selected rooms both use is prefixed with its room, and
+    then both of them are, because Excel cannot hold two sheets of one name.
+    Across MFM's two bays that is ACDB alone: ICR1's feeders are OG and IC1/IC2
+    while ICR2 has the single combined ICOG, so nothing else can clash. For IDT
+    both rooms call it IDT, so both are prefixed.
     """
     bays = BAYS.get(equipment_type) or {}
     wanted = {str(x).upper() for x in (groups or [])}
     chosen = [g for g in bays if g in wanted]
-    prefix = len(chosen) > 1
+
+    seen: Dict[str, int] = {}
+    for room in chosen:
+        for sheet, _ in bays[room]:
+            seen[sheet] = seen.get(sheet, 0) + 1
+    shared = {name for name, n in seen.items() if n > 1}
+
     out: List[tuple] = []
     for room in chosen:
         for sheet, table in bays[room]:
-            out.append((f"{room}_{sheet}" if prefix else sheet, table))
+            out.append((f"{room}_{sheet}" if sheet in shared else sheet, table))
     return out
 
 

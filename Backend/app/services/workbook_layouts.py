@@ -682,6 +682,10 @@ def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
 
     all_sheets = site.bay_sheets(eq_type, rooms)
     selected   = [t for _, t in all_sheets]
+    # Which room each worksheet belongs to — the Equipment row names the room,
+    # not the table, so the sheet reads "ICR1" rather than "ICR1_OG_VCB". Which
+    # equipment it is, is the tab's job.
+    sheet_room = {table: site.room_of(eq_type, table) for _, table in all_sheets}
 
     # Each table's OWN columns, so an empty sheet's header shows what that
     # equipment measures rather than a shared union — a relay has six contacts,
@@ -771,7 +775,10 @@ def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
         if quality:
             all_quality.append(quality)
 
-        meta_fields = _meta_block(eq_type, table, req, interval_label,
+        # MFM names the control room here; every other bay type keeps naming its
+        # table, so IDT's sheets are unchanged.
+        equipment_label = (sheet_room.get(table) or table) if eq_type == "MFM" else table
+        meta_fields = _meta_block(eq_type, equipment_label, req, interval_label,
                                   agg_label, generated_at)
 
         message = (BAY_NO_RECORDS if is_selected else BAY_NOT_SELECTED).format(

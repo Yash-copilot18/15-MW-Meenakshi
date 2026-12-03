@@ -373,15 +373,60 @@ def test_live():
         check("a room expands to its own tables",
               site.expand_mfm(["ICR1"]), [t for _, t in site.MFM_BAYS["ICR1"]])
 
-        # Names collide across rooms (both bays have an ACDB), so both selected
-        # must prefix them.
+        # A tab is named for its own equipment. Only a name two selected rooms
+        # both use is prefixed, because Excel cannot hold two sheets of one name
+        # — across the two bays that is ACDB alone.
         both = site.mfm_bay_sheets(["ICR1", "ICR2"])
         check("both rooms give 18 worksheets", len(both), 18)
         check("and every name is unique", len({n for n, _ in both}), 18)
-        check("one room keeps the short names",
+        check("one room keeps the bare equipment names",
               [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:2], ["ACDB", "INC1_MFM"])
+        check("only the shared name is prefixed",
+              sorted(n for n, _ in both if n.startswith(("ICR1_", "ICR2_"))),
+              ["ICR1_ACDB", "ICR2_ACDB"])
+        check("the rest keep their own names whichever room is selected",
+              [n for n, _ in both if not n.startswith(("ICR1_", "ICR2_"))],
+              ["INC1_MFM", "INC2_MFM", "OG_MFM", "OG_ANNUNCIATOR", "OG_RELAY",
+               "OG_VCB", "IC1_ANNUNCIATOR", "IC2_ANNUNCIATOR", "IC1_RELAY",
+               "IC2_RELAY", "IC1_VCB", "IC2_VCB", "ICOG_MFM", "ICOG_ANNUNCIATOR",
+               "ICOG_RELAY", "ICOG_VCB"])
         check("every name is inside Excel's 31-char limit",
               max(len(n) for n, _ in both) <= 31, True)
+
+        # The Equipment row names the control room, not the table: a sheet reads
+        # "ICR1", never "ICR1_OG_VCB". Which equipment it is, is the tab.
+        mboth = ReportDataRequest(
+            equipment_type="MFM", equipment_id="ICR1", equipment_ids=["ICR1", "ICR2"],
+            tags=["AVERAGE_LINE_VOLTAGE"], from_datetime="2026-11-13T10:00:00",
+            to_datetime="2026-11-13T11:00:00", interval="hourly",
+            agg_function="avg", page=1, page_size=10000)
+        mdata2, _, mrep2 = w4.build_bays(mboth)
+        try:
+            from openpyxl import load_workbook as _lw3
+            import io as _io3
+            mwb2 = _lw3(_io3.BytesIO(mdata2))
+            equips, groups = set(), set()
+            for n in mwb2.sheetnames:
+                ws2 = mwb2[n]
+                h2 = int(ws2.freeze_panes[1:]) - 1
+                meta2 = {ws2.cell(r, 1).value: ws2.cell(r, 2).value
+                         for r in range(2, h2) if ws2.cell(r, 1).value}
+                equips.add(meta2.get("Equipment"))
+                groups.add(meta2.get("Equipment Group"))
+            check("every sheet's Equipment is a control room", sorted(equips), ["ICR1", "ICR2"])
+            check("and the group is MFM throughout", groups, {"MFM"})
+        except ImportError:
+            skip("mfm equipment row", "openpyxl not installed")
+
+        # IDT is untouched: its sheets still name their own table.
+        iwb_req = ReportDataRequest(
+            equipment_type="IDT", equipment_id="ICR1", equipment_ids=["ICR1", "ICR2"],
+            tags=["IDT_OTI"], from_datetime="2026-11-13T10:00:00",
+            to_datetime="2026-11-13T11:00:00", interval="hourly",
+            agg_function="avg", page=1, page_size=10000)
+        _, _, irep3 = w4.build_bays(iwb_req)
+        check("IDT still names its tables",
+              [x["equipment"] for x in irep3["sheets"]], ["ICR1_IDT", "ICR2_IDT"])
 
         # The picker's rows must carry the same keys every other type returns:
         # `display_name` is what it renders, and naming it anything else left the
