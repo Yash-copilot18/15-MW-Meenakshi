@@ -60,6 +60,16 @@ async def lifespan(_app: FastAPI):
     except Exception as exc:                      # noqa: BLE001
         logger.error("Startup schema load failed (continuing): %s", exc)
 
+    # The report folders exist from the moment the backend is up, so the client
+    # opening the reports folder finds all four even before a first export.
+    try:
+        from app.services import report_store
+        made = report_store.ensure_equipment_folders()
+        logger.info("Report folders ready under %s: %s",
+                    report_store.root(), ", ".join(os.path.basename(p) for p in made))
+    except Exception as exc:                      # noqa: BLE001
+        logger.warning("Could not prepare the report folders: %s", exc)
+
     logger.info("Application startup complete. Ready to accept requests.")
     yield
 

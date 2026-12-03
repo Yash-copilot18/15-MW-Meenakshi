@@ -730,7 +730,8 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
     def _store(one_data: bytes, one_name: str, one_report: dict) -> dict:
         """Write one workbook and describe it. Never reports a file it cannot verify."""
         try:
-            stored_path = report_store.save(report_store.KIND_EXCEL, one_name, one_data)
+            stored_path = report_store.save(report_store.KIND_EXCEL, one_name,
+                                            one_data, group=eq_type)
         except report_store.ReportStorageError as exc:
             # The workbook built but could not be kept. That is a real failure
             # for a feature whose point is durable storage, so it is reported as

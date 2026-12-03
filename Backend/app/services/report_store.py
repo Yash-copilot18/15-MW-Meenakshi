@@ -65,6 +65,11 @@ KINDS = (KIND_EXCEL, KIND_CSV)
 EXCEL_DIR = KIND_EXCEL
 CSV_DIR   = KIND_CSV
 
+# A workbook is filed under the equipment it reports on, so the client opens
+# one folder and finds that equipment's exports together. Created on startup,
+# whether or not anything has been exported yet, so the four are always there.
+EQUIPMENT_FOLDERS = ("Inverter", "MFM", "IDT", "SMB")
+
 _EXTENSIONS = {KIND_EXCEL: (".xlsx",), KIND_CSV: (".csv",)}
 
 # Sidecar state, beside the reports it describes.
@@ -146,20 +151,54 @@ def _check_kind(kind: str) -> str:
     return kind
 
 
-def subdir(kind: str = KIND_EXCEL) -> str:
-    """The directory a kind is stored in - the same one for every kind."""
+def equipment_dir(group: str) -> str:
+    """The folder a given equipment type's workbooks are filed in.
+
+    An unknown group falls back to the reports folder itself rather than
+    inventing a directory for it.
+    """
+    name = next((f for f in EQUIPMENT_FOLDERS
+                 if f.lower() == str(group or "").strip().lower()), "")
+    return os.path.join(root(), name) if name else root()
+
+
+def ensure_equipment_folders() -> List[str]:
+    """Create the four equipment folders if they are missing. Returns their paths."""
+    made = []
+    for name in EQUIPMENT_FOLDERS:
+        path = os.path.join(root(), name)
+        try:
+            os.makedirs(path, exist_ok=True)
+            made.append(path)
+        except OSError as exc:
+            logger.warning("Could not create %s: %s", path, exc)
+    return made
+
+
+def subdir(kind: str = KIND_EXCEL, group: str = "") -> str:
+    """The directory a kind is stored in.
+
+    A workbook goes in its equipment's folder when `group` names one. Every
+    other report, CSVs included, stays in the reports folder itself - no
+    folders beyond the four equipment ones.
+    """
     _check_kind(kind)
-    path = root()
-    try:
-        os.makedirs(path, exist_ok=True)
-    except OSError as exc:
-        # A missing drive, a read-only volume or a denied ACL — the caller must
-        # hear about it rather than report a successful export of nothing.
-        raise ReportStorageError(
-            f"Cannot create the report directory {path}: {exc.strerror or exc}. "
-            f"Set REPORT_STORAGE_DIR to a writable location."
-        ) from exc
-    _migrate_sidecars(path)
+    base = root()
+    path = equipment_dir(group) if (kind == KIND_EXCEL and group) else base
+    for target in ({base, path} if path != base else {base}):
+        try:
+            os.makedirs(target, exist_ok=True)
+        except OSError as exc:
+            # A missing drive, a read-only volume or a denied ACL — the caller
+            # must hear about it rather than report a successful export of
+            # nothing.
+            raise ReportStorageError(
+                f"Cannot create the report directory {target}: {exc.strerror or exc}. "
+                f"Set REPORT_STORAGE_DIR to a writable location."
+            ) from exc
+    # The sidecars live beside the folders, in the reports root, never inside an
+    # equipment folder.
+    _migrate_sidecars(base)
     return path
 
 
@@ -206,13 +245,13 @@ def build_name(prefix: str, ext: str, when: Optional[datetime] = None) -> str:
     return f"{safe_prefix}_{stamp(when)}.{ext.lstrip('.')}"
 
 
-def unique_path(kind: str, filename: str) -> str:
+def unique_path(kind: str, filename: str, group: str = "") -> str:
     """An absolute path in the store that does not yet exist.
 
     The caller's filename is kept when it is free. Otherwise a counter is
     inserted before the extension, so an earlier report is never replaced.
     """
-    directory = subdir(kind)
+    directory = subdir(kind, group)
     stem, ext = os.path.splitext(filename)
     candidate = os.path.join(directory, filename)
     i = 2
@@ -222,7 +261,7 @@ def unique_path(kind: str, filename: str) -> str:
     return candidate
 
 
-def save(kind: str, filename: str, data: bytes) -> str:
+def save(kind: str, filename: str, data: bytes, group: str = "") -> str:
     """Write `data` to a fresh file in the store. Returns the absolute path.
 
     O_CREAT | O_EXCL fails rather than truncates, so if another thread created
@@ -237,7 +276,7 @@ def save(kind: str, filename: str, data: bytes) -> str:
     binary = getattr(os, "O_BINARY", 0)
     last: Optional[OSError] = None
     for _ in range(5):
-        path = unique_path(kind, filename)
+        path = unique_path(kind, filename, group)
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | binary, 0o644)
             try:
@@ -254,7 +293,7 @@ def save(kind: str, filename: str, data: bytes) -> str:
                 f"Cannot write the report to {path}: {exc.strerror or exc}"
             ) from exc
     raise ReportStorageError(
-        f"Could not find a free filename for {filename} in {subdir(kind)}: {last}"
+        f"Could not find a free filename for {filename} in {subdir(kind, group)}: {last}"
     )
 
 
@@ -279,13 +318,28 @@ def resolve(kind: str, filename: str) -> str:
     """
     _check_kind(kind)
     name = _safe_basename(filename)
-    for directory in [subdir(kind)] + legacy_dirs():
+    for directory in _search_dirs(kind):
         path = os.path.abspath(os.path.join(directory, name))
         if os.path.dirname(path) != os.path.abspath(directory):
             continue
         if os.path.isfile(path):
             return path
     raise FileNotFoundError(f"No stored report named {name}")
+
+
+def _search_dirs(kind: str) -> List[str]:
+    """Every directory a stored report of this kind may be in, newest layout first.
+
+    A workbook now lives in its equipment's folder, but earlier ones sit in the
+    reports folder itself and older ones still in the project. All are searched,
+    so nothing that was ever exported becomes unreachable.
+    """
+    base = subdir(kind)
+    if kind != KIND_EXCEL:
+        return [base] + legacy_dirs()
+    return ([base]
+            + [os.path.join(root(), name) for name in EQUIPMENT_FOLDERS]
+            + legacy_dirs())
 
 
 def index_path() -> str:
@@ -340,7 +394,7 @@ def listing(kind: str, limit: int = 100) -> List[dict]:
     seen: set = set()
     out: List[dict] = []
 
-    for directory in [subdir(kind)] + legacy_dirs():
+    for directory in _search_dirs(kind):
         try:
             names = os.listdir(directory)
         except OSError:
