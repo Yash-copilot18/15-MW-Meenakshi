@@ -84,6 +84,24 @@ def _meta_block(group, equipment, req, interval_label, agg_label, generated_at):
     ]
 
 
+def _header(subtitle: str, report_type: str, meta_fields, req, interval_label: str) -> dict:
+    """The header every worksheet is rendered from.
+
+    `report_type` and `interval_label` drive the second header row ("SMB REPORT
+    - 15 MINUTE") and the selected dates drive the third, so both follow what
+    the client actually asked for rather than anything hard-coded. The shared
+    renderer composes the text - no equipment type has a header of its own.
+    """
+    return {
+        "subtitle": subtitle,
+        "meta_fields": meta_fields,
+        "report_type": report_type,
+        "interval_label": interval_label,
+        "from_dt": req.from_datetime,
+        "to_dt": req.to_datetime,
+    }
+
+
 def _fmt_dt(dt) -> str:
     try:
         return dt.strftime("%d/%m/%Y %H:%M:%S")
@@ -242,10 +260,7 @@ def build(req, include_all_types: bool = False,
             sheet, ", ".join(sel["ids"]) if sel["ids"] else "Not selected",
             req, interval_label, agg_label, generated_at)
 
-        header = {
-            "subtitle": f"{sheet} — Data Report",
-            "meta_fields": meta_fields,
-        }
+        header = _header(f"{sheet} — Data Report", sheet, meta_fields, req, interval_label)
         if not sel["selected"]:
             message = NOT_SELECTED.format(type=sheet)
         else:
@@ -420,7 +435,8 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
 
         report_excel.write_report_sheet(
             wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
-            {"subtitle": f"{sheet_name} — Inverter Data Report", "meta_fields": meta_fields},
+            _header(f"{sheet_name} — Inverter Data Report", "Inverter",
+                    meta_fields, req, interval_label),
             columns, rows, units.header_of, nodata_message=message,
         )
         report["sheets"].append({
@@ -592,8 +608,8 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
 
         report_excel.write_report_sheet(
             wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
-            {"subtitle": f"{sheet_name} — Combiner Box Data Report",
-             "meta_fields": meta_fields},
+            _header(f"{sheet_name} — Combiner Box Data Report", "SMB",
+                    meta_fields, req, interval_label),
             columns, rows, units.header_of, nodata_message=message,
         )
         report["sheets"].append({
@@ -758,7 +774,8 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
 
         report_excel.write_report_sheet(
             wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
-            {"subtitle": f"{sheet_name} — Inverter Data Report", "meta_fields": meta_fields},
+            _header(f"{sheet_name} — Inverter Data Report", "Inverter",
+                    meta_fields, req, interval_label),
             columns, rows, units.header_of, nodata_message=message,
         )
         report["sheets"].append({
@@ -963,8 +980,8 @@ def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
 
         report_excel.write_report_sheet(
             wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
-            {"subtitle": f"{sheet_name} — {eq_type} Data Report",
-             "meta_fields": meta_fields},
+            _header(f"{sheet_name} — {eq_type} Data Report", eq_type,
+                    meta_fields, req, interval_label),
             columns, rows, units.header_of, nodata_message=message,
         )
         report["sheets"].append({

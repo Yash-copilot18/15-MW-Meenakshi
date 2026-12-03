@@ -23,12 +23,26 @@ try:
 except ImportError:
     pass
 
-from app.services import report_excel, report_store, units   # noqa: E402
+from app.services import intervals, report_excel, report_store, units  # noqa: E402
 
-# The heading sits below the logo band; both are placed by one helper, so the
-# tests read its row numbers rather than repeating them (1-indexed for openpyxl).
-TITLE_1 = report_excel.TITLE_ROW + 1
-TITLE_2 = report_excel.TITLE_ROW + 2
+# One helper places the whole header, so the tests read its row numbers rather
+# than repeating them (1-indexed for openpyxl).
+TITLE_ROW = report_excel.TITLE_ROW + 1      # "<TYPE> REPORT - <INTERVAL>"
+DATE_ROW  = report_excel.DATE_ROW + 1       # "DATE : … TO …"
+PLANT_LINE = report_excel.PLANT_LINE
+
+
+def plant_line(ws):
+    """The plant line, wherever in the band its merged cell begins.
+
+    The centre section starts at whichever column follows the ACE cell, which
+    depends on the sheet's own column widths - so the text is looked up rather
+    than read from a fixed cell.
+    """
+    return [ws.cell(r, c).value
+            for r in range(1, report_excel.LOGO_ROWS + 1)
+            for c in range(1, (ws.max_column or 1) + 1)
+            if isinstance(ws.cell(r, c).value, str) and ws.cell(r, c).value.strip()]
 
 PASS = FAIL = SKIP = 0
 
@@ -310,19 +324,28 @@ def test_live():
                                 if isinstance(ms.cell(r, c).value, str)
                                 and ms.cell(r, c).value.strip() in gone})
                 check(f"{sheet_name}: removed fields absent", stray, [])
-            # Every worksheet of every workbook carries both heading lines.
-            check("the plant name heads the sheet, upper-cased",
-                  mwb["ICR1_Inverter_1"].cell(TITLE_1, 1).value, site.SITE_NAME.upper())
-            check("the location follows it, upper-cased",
-                  mwb["ICR1_Inverter_1"].cell(TITLE_2, 1).value, site.SITE_LOCATION.upper())
+            # Plant name and location on ONE line, in ONE cell, on every sheet.
+            check("plant and location on a single line",
+                  plant_line(mwb["ICR1_Inverter_1"]),
+                  [f"{site.SITE_NAME.upper()} | {site.SITE_LOCATION.upper()}"])
             check("on EVERY sheet, not just the first",
-                  sorted({(mwb[n].cell(TITLE_1, 1).value, mwb[n].cell(TITLE_2, 1).value)
-                          for n in mwb.sheetnames}),
-                  [(site.SITE_NAME.upper(), site.SITE_LOCATION.upper())])
-            check("the heading is written once, not twice",
-                  [mwb["ICR1_Inverter_1"].cell(r, 1).value
-                   for r in (TITLE_2 + 1, TITLE_2 + 2)][0]
-                  not in (site.SITE_NAME.upper(), site.SITE_LOCATION.upper()), True)
+                  sorted({tuple(plant_line(mwb[n])) for n in mwb.sheetnames}),
+                  [(PLANT_LINE,)])
+            check("the line is merged across the centre of the band",
+                  any(str(m).endswith(f"{report_excel.LOGO_ROWS}")
+                      and mwb["ICR1_Inverter_1"][str(m).split(":")[0]].value == PLANT_LINE
+                      for m in mwb["ICR1_Inverter_1"].merged_cells.ranges), True)
+            # Row 4 names the report, row 5 the dates - both from the selection.
+            check("the report title row follows the selection",
+                  mwb["ICR1_Inverter_1"].cell(TITLE_ROW, 1).value,
+                  f"INVERTER REPORT - {intervals.interval_label(ireq.interval).upper()}")
+            check("the same title on every sheet",
+                  sorted({mwb[n].cell(TITLE_ROW, 1).value for n in mwb.sheetnames}),
+                  [f"INVERTER REPORT - {intervals.interval_label(ireq.interval).upper()}"])
+            check("the date row carries the selected range, DD-MMM-YYYY",
+                  mwb["ICR1_Inverter_1"].cell(DATE_ROW, 1).value,
+                  f"DATE : {ireq.from_datetime.strftime('%d-%b-%Y')}"
+                  f"  TO  {ireq.to_datetime.strftime('%d-%b-%Y')}")
             # Both marks ride above the heading on every worksheet: ACE RenewTech
             # on the left, Trinity Touch at the right-hand end. Read from the
             # package itself - openpyxl drops images when Pillow is absent, so
@@ -337,9 +360,9 @@ def test_live():
                            if n.startswith("xl/drawings/drawing")]), len(mwb.sheetnames))
                 # An absolutely-anchored picture carries its own pixel box in the
                 # drawing, so the geometry can be read without a column-width
-                # model. Anchoring the right-hand mark to the last column once
-                # pushed it 2,300px out on a wide MFM sheet and left it close in
-                # on a narrow one; these assert one fixed band everywhere.
+                # model. The header spans the sheet, so the right-hand mark
+                # lands further out on a wide sheet - but both marks keep one
+                # height and one top edge, and ACE stays at the same left edge.
                 EMU, boxes = 9525, []
                 for _d in sorted(n for n in _names
                                  if _re.match(r"xl/drawings/drawing\d+\.xml$", n)):
@@ -349,8 +372,15 @@ def test_live():
                                   r'<a:off x="(-?\d+)" y="(-?\d+)"/>'
                                   r'<a:ext cx="(\d+)" cy="(\d+)"', _xml)]
                     boxes.append(tuple(sorted(_found)))
-                check("every worksheet places the marks identically",
-                      len(set(boxes)), 1)
+                check("ACE in the same place on every worksheet",
+                      len({b[0] for b in boxes}), 1)
+                check("one logo height across the workbook",
+                      len({b[0][3] for b in boxes} | {b[1][3] for b in boxes}), 1)
+                check("both marks on one line on every worksheet",
+                      {b[0][1] for b in boxes} | {b[1][1] for b in boxes},
+                      {boxes[0][0][1]})
+                check("never overlapping, on any worksheet",
+                      all(b[0][0] + b[0][2] < b[1][0] for b in boxes), True)
                 left, right = sorted(boxes[0])
                 check("ACE on the left, Trinity to its right", left[0] < right[0], True)
                 check("both marks the same height", left[3], right[3])
@@ -819,11 +849,10 @@ def test_live():
             swb = _lw1(_io1.BytesIO(sdata))
             check("the workbook opens with the four inverter worksheets",
                   swb.sheetnames, ["ICR1_INV1", "ICR1_INV2", "ICR2_INV1", "ICR2_INV2"])
-            # Heading on every SMB sheet too.
+            # The same one-line heading on every SMB sheet too.
             check("heading on every SMB sheet",
-                  sorted({(swb[n].cell(TITLE_1, 1).value, swb[n].cell(TITLE_2, 1).value)
-                          for n in swb.sheetnames}),
-                  [(site.SITE_NAME.upper(), site.SITE_LOCATION.upper())])
+                  sorted({tuple(plant_line(swb[n])) for n in swb.sheetnames}),
+                  [(PLANT_LINE,)])
         except ImportError:
             skip("smb workbook read-back", "openpyxl not installed")
 

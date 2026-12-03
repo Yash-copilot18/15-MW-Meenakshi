@@ -122,6 +122,15 @@ def make_formats(wb) -> Dict:
                                 "font_color": BLACK, "align": "left", "valign": "vcenter"}),
         "subtitle": wb.add_format({"font_name": "Calibri", "font_size": 11, "bold": True,
                                    "font_color": BLACK, "align": "left", "valign": "vcenter"}),
+        # The three bordered header rows. The plant line is sized per sheet (see
+        # `plant_line_format`), so only the fixed ones are built here.
+        "logo_box": wb.add_format({"valign": "vcenter", "align": "center", **base}),
+        "report_title": wb.add_format({"font_name": "Calibri", "font_size": 12, "bold": True,
+                                       "font_color": BLACK, "align": "left",
+                                       "valign": "vcenter", "indent": 1, **base}),
+        "date_range": wb.add_format({"font_name": "Calibri", "font_size": 11, "bold": True,
+                                     "font_color": BLACK, "align": "left",
+                                     "valign": "vcenter", "indent": 1, **base}),
         # Section band (e.g. "SMB1") — light gray fill, bold black text.
         "section": wb.add_format({"font_name": "Calibri", "font_size": 11, "bold": True,
                                   "font_color": BLACK, "bg_color": GRAY_HDR,
@@ -232,30 +241,42 @@ def _apply_wide_print_layout(ws, hdr_row: int, last_row: int, last_col: int,
                   f"&R&\"Calibri,Regular\"&8Page &P of &N")
 
 
-# ── Logos ────────────────────────────────────────────────────────────────────
-# The workbook carries the same two marks as the dashboard: ACE RenewTech on the
-# left, Trinity Touch in the top-right corner. Both PNGs live beside the code so
-# an export never depends on the frontend being deployed.
+# ── The three-row report header ──────────────────────────────────────────────
+# Row band 0-2   [ACE logo] | 15 MW MEENAKSHI | SIVAGANGAI DISTRICT, TAMIL NADU | [Trinity]
+# Row 3          INVERTER REPORT - HOURLY
+# Row 4          DATE : 03-Dec-2026  TO  04-Dec-2026
+# Row 5          (spacer)
+# Rows 6-12      the seven metadata fields
+#
+# Both PNGs live beside the code so an export never depends on the frontend
+# being deployed.
 _ASSETS   = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 ACE_LOGO     = os.path.join(_ASSETS, "ace-renewtech-logo.png")
 TRINITY_LOGO = os.path.join(_ASSETS, "trinity-touch-logo.png")
 
-# Rows 0-2 are the logo band, 3-4 the two heading lines, 5 a spacer, 6+ metadata.
-LOGO_ROWS  = 3
-TITLE_ROW  = LOGO_ROWS          # 3
-META_TOP   = LOGO_ROWS + 3      # 6
+LOGO_ROWS  = 3                  # rows 0-2 form the plant band
+TITLE_ROW  = LOGO_ROWS          # 3 - "<TYPE> REPORT - <INTERVAL>"
+DATE_ROW   = LOGO_ROWS + 1      # 4 - "DATE : … TO …"
+META_TOP   = LOGO_ROWS + 3      # 6 - the metadata block
 
-# The band is a fixed pixel area, identical on every worksheet of every report:
-# three 15pt rows (60px) holding both marks at one height, ACE flush left and
-# Trinity flush right. Fixed rather than tied to the table, because a 2-column
-# inverter sheet and a 31-column MFM sheet must look the same - anchoring the
-# right-hand mark to the last column pushed it thousands of pixels out on the
-# wide ones.
-LOGO_BAND_PX    = 640     # width of the header area the two marks sit inside
-LOGO_HEIGHT_PX  = 48      # both marks render at this height, so they line up
-LOGO_MARGIN_PX  = 8       # breathing room at each end of the band
-_LOGO_ROW_PT    = 15      # 15pt x 3 rows = 60px of band
+HDR_ROW_PT      = 44            # tall enough for a three-line column header
+LOGO_HEIGHT_PX  = 48            # both marks render at this height where they fit
+LOGO_PAD_PX     = 6             # clear space inside a logo's own cell
+_SIDE_SHARE     = 0.22          # most of the row either logo cell may take
+_MIN_HEADER_PX  = 760           # narrower than this and the three sections cramp
+_SPARE_COL_PX   = 89            # width of a column added to reach that minimum
+_LOGO_ROW_PT    = 15            # 15pt x 3 rows = 60px of band
 _BAND_PX        = int(_LOGO_ROW_PT * 3 * 4 / 3)
+PLANT_LINE      = f"{_site.SITE_NAME.upper()} | {_site.SITE_LOCATION.upper()}"
+
+# Calibri bold is about 0.56 x the font size per character. Used only to pick a
+# size that keeps the plant line on ONE line inside whatever width the centre
+# section has - Excel clips a merged cell rather than overflowing it, and
+# shrink-to-fit is ignored on merged cells.
+_CHAR_W_PER_PT  = 0.56
+_PLANT_SLACK    = 0.90          # leave a tenth of the cell clear of the text
+_PLANT_PT_MAX   = 14
+_PLANT_PT_MIN   = 8
 
 
 def _png_display_size(path: str) -> Tuple[float, float]:
@@ -279,81 +300,221 @@ def _png_display_size(path: str) -> Tuple[float, float]:
     return width * 96.0 / (x_dpi or 96.0), height * 96.0 / (y_dpi or 96.0)
 
 
-def _write_logos(ws) -> None:
-    """Place both marks in the band above the heading.
+def _logo_sizes() -> Dict[str, Tuple[float, float]]:
+    """Each mark's 96-DPI display size, read once and cached."""
+    global _LOGO_SIZES
+    if _LOGO_SIZES is None:
+        sizes = {}
+        for path in (ACE_LOGO, TRINITY_LOGO):
+            if os.path.isfile(path):
+                sizes[path] = _png_display_size(path)
+            else:
+                logger.warning("Report logo missing: %s", path)
+        _LOGO_SIZES = sizes
+    return _LOGO_SIZES
 
-    ACE RenewTech sits at the top-left and Trinity Touch at the top-right of a
-    fixed header area - the same arrangement as the dashboard, where ACE is in
-    the sidebar and Trinity in the top-right corner. Both are rendered at one
-    height and vertically centred on the same line, each scaled equally in x and
-    y so neither is stretched or cropped.
 
-    The anchor is always cell A1 with a pixel offset; XlsxWriter walks the real
-    column widths to turn that offset into a cell position, so the marks land in
-    the same place whatever the table's columns are. `object_position` 3 keeps
-    them put when a column is resized or the auto-filter hides rows.
+_LOGO_SIZES: Optional[Dict[str, Tuple[float, float]]] = None
 
-    A missing PNG must not cost the client their report, so a failed insert is
-    logged and the sheet is written without that mark.
+
+def col_pixels(widths_chars: Iterable[float]) -> List[int]:
+    """Excel's own character widths -> pixels, the way it lays a column out."""
+    return [int(w * 7 + 0.5) + 5 if w and w > 1 else int((w or 8.43) * 12)
+            for w in widths_chars]
+
+
+def _header_sections(widths_px: List[int]) -> Tuple[int, int, int]:
+    """Split the header's columns into (left logo, centre heading, right logo).
+
+    The split is by WIDTH, not column count, so a 6-column inverter sheet and a
+    31-column MFM sheet both get a left cell wide enough for ACE and a right one
+    wide enough for Trinity, with everything between given to the plant line.
+    Neither logo cell may take more than `_SIDE_SHARE` of the row: the plant
+    line is the point of it, and Excel clips a merged cell rather than letting
+    its text overflow, so a cramped centre would lose the end of the line.
+    Returns the number of columns in each section; the centre is what is left.
     """
-    placed = []
-    for path in (ACE_LOGO, TRINITY_LOGO):
-        if not os.path.isfile(path):
-            logger.warning("Report logo missing: %s", path)
+    n = len(widths_px)
+    total = float(sum(widths_px)) or 1.0
+    cap = total * _SIDE_SHARE
+    sizes = _logo_sizes()
+
+    def need(path, fallback):
+        w, h = sizes.get(path, fallback)
+        return w * LOGO_HEIGHT_PX / max(h, 1) + 2 * LOGO_PAD_PX
+
+    def take(order, want):
+        # Columns come in whole steps, so a section takes one more rather than
+        # stopping short of the width its logo needs - otherwise a 96px column
+        # would leave a 115px mark with 96px and shrink it. `hard` stops a
+        # sheet of very wide columns from handing half the row to a logo.
+        hard = max(cap, want)
+        used, cols = 0.0, 0
+        for i in order:
+            if cols and (used >= want or used >= hard):
+                break
+            used += widths_px[i]
+            cols += 1
+        return cols
+
+    left  = take(range(n), need(ACE_LOGO, (86, 48)))
+    right = take(range(n - 1, -1, -1), need(TRINITY_LOGO, (103, 48)))
+    while n - left - right < 1:                 # always leave a centre column
+        if right >= left:
+            right -= 1
+        else:
+            left -= 1
+    return left, n - left - right, right
+
+
+def header_columns(widths_px: List[int]) -> List[int]:
+    """The columns the header spans - the table's, widened if it is too narrow.
+
+    A two-column export is only ~250px across, which cannot hold a logo at each
+    end and the plant line between them without the three overlapping. The
+    header then runs on past the last data column, over spare columns of a
+    default width, so the three sections still exist. On any normal report the
+    table is already wider than `_MIN_HEADER_PX` and nothing is added.
+    """
+    widths = list(widths_px) or [_SPARE_COL_PX]
+    while sum(widths) < _MIN_HEADER_PX:
+        widths.append(_SPARE_COL_PX)
+    return widths
+
+
+def plant_line_format(wb, centre_px: float):
+    """A bold, centred format sized so the plant line stays on ONE line.
+
+    Excel clips a merged cell instead of overflowing it and ignores shrink-to-fit
+    on merges, so the font size is chosen from the width actually available.
+    """
+    fits = (centre_px * _PLANT_SLACK / (len(PLANT_LINE) * _CHAR_W_PER_PT)
+            if centre_px > 0 else _PLANT_PT_MIN)
+    size = max(_PLANT_PT_MIN, min(_PLANT_PT_MAX, int(fits)))
+    return wb.add_format({"font_name": "Calibri", "font_size": size, "bold": True,
+                          "font_color": BLACK, "align": "center", "valign": "vcenter",
+                          "border": 1, "border_color": BORDER})
+
+
+def _place_logo(ws, path: str, x: float, section_px: float, height: float,
+                align: str = "left") -> None:
+    """Drop one mark into its section at `height` pixels tall.
+
+    ACE is flush to the left edge of the band and Trinity to the right, so the
+    left-hand mark lands in exactly the same place on every worksheet however
+    wide that sheet's first column happens to be.
+    """
+    sizes = _logo_sizes()
+    if path not in sizes:
+        return
+    base_w, base_h = sizes[path]
+    scale = height / base_h                      # one factor for both axes
+    width = base_w * scale
+    inset = LOGO_PAD_PX if align == "left" else max(section_px - width - LOGO_PAD_PX, 0)
+    try:
+        ws.insert_image(0, 0, path, {
+            "x_scale": scale, "y_scale": scale,
+            "x_offset": int(round(x + inset)),
+            "y_offset": int(round((_BAND_PX - height) / 2)),
+            "object_position": 3,                # stay put when columns resize
+        })
+    except Exception as exc:                     # pragma: no cover
+        logger.warning("Could not place %s: %s", os.path.basename(path), exc)
+
+
+def _logo_height(left_px: float, right_px: float) -> float:
+    """One height for both marks - the largest that fits both their cells."""
+    sizes = _logo_sizes()
+    height = float(LOGO_HEIGHT_PX)
+    for path, avail in ((ACE_LOGO, left_px), (TRINITY_LOGO, right_px)):
+        if path not in sizes or avail <= 0:
             continue
-        base_w, base_h = _png_display_size(path)
-        scale = LOGO_HEIGHT_PX / base_h          # one factor for both axes
-        placed.append((path, scale, base_w * scale))
-
-    for i, (path, scale, width) in enumerate(placed):
-        # First mark hugs the left edge of the band, the last one its right edge.
-        x = LOGO_MARGIN_PX if i == 0 else LOGO_BAND_PX - LOGO_MARGIN_PX - width
-        try:
-            ws.insert_image(0, 0, path, {
-                "x_scale": scale, "y_scale": scale,
-                "x_offset": int(round(max(x, LOGO_MARGIN_PX))),
-                "y_offset": int(round((_BAND_PX - LOGO_HEIGHT_PX) / 2)),
-                "object_position": 3,
-            })
-        except Exception as exc:                       # pragma: no cover
-            logger.warning("Could not place %s: %s", os.path.basename(path), exc)
+        base_w, base_h = sizes[path]
+        height = min(height, (avail - 2 * LOGO_PAD_PX) * base_h / base_w)
+    return max(height, 16.0)
 
 
-def _write_report_title(ws, fmt, last_col: int) -> None:
-    """Write the logo band and the two heading lines at the top of the sheet.
+def write_report_banner(wb, ws, fmt, widths_px: List[int]) -> None:
+    """The plant band: ACE left, the plant line centred, Trinity right.
 
-        rows 1-3   ACE RenewTech (left)      Trinity Touch (right)
-        A4         15 MW MEENAKSHI
-        A5         SIVAGANGAI DISTRICT, TAMIL NADU
-
-    Both heading lines are plain writes (NOT merged and NOT centered):
-    left-aligned text simply overflows the empty cells to its right, so the
-    heading always starts at column A and never drifts toward the middle
-    whatever the report's width. Every worksheet of every workbook goes through
-    this one helper, so no sheet can end up without the heading or the logos, or
-    with either written twice.
-
-    Upper-cased here rather than stored that way, so the site identity stays
-    readable everywhere else it is used.
+    One bordered row three rows tall, the same on every worksheet of every
+    report - this is the only place any of the four equipment types gets its
+    header from.
     """
-    _write_logos(ws)
+    widths_px = header_columns(widths_px)
+    n = len(widths_px)
+    left, centre, right = _header_sections(widths_px)
+    px = lambda a, b: float(sum(widths_px[a:b]))
+    left_px, centre_px, right_px = px(0, left), px(left, left + centre), px(left + centre, n)
+
     for r in range(LOGO_ROWS):
         ws.set_row(r, _LOGO_ROW_PT)
-    ws.write(TITLE_ROW, 0, COMPANY_TITLE.upper(), fmt["title"])
-    ws.set_row(TITLE_ROW, 24)
-    ws.write(TITLE_ROW + 1, 0, _site.SITE_LOCATION.upper(), fmt["subtitle"])
-    ws.set_row(TITLE_ROW + 1, 18)
+    if left:
+        ws.merge_range(0, 0, LOGO_ROWS - 1, left - 1, "", fmt["logo_box"])
+    ws.merge_range(0, left, LOGO_ROWS - 1, left + centre - 1,
+                   PLANT_LINE, plant_line_format(wb, centre_px))
+    if right:
+        ws.merge_range(0, left + centre, LOGO_ROWS - 1, n - 1, "", fmt["logo_box"])
+
+    # With no side cells (a one or two column sheet) the marks sit at the two
+    # ends of the row itself rather than in cells of their own.
+    height = _logo_height(left_px, right_px)
+    _place_logo(ws, ACE_LOGO, 0.0, left_px, height, "left")
+    _place_logo(ws, TRINITY_LOGO, left_px + centre_px, right_px, height, "right")
 
 
-def _write_report_header(ws, fmt, last_col: int, header: dict) -> int:
-    """Logos, heading and metadata block. Returns the row the table header goes on.
+def _report_title(header: dict) -> str:
+    """"INVERTER REPORT - HOURLY", from the type and interval actually selected."""
+    kind = str(header.get("report_type") or "").strip().upper()
+    every = str(header.get("interval_label") or "").strip().upper()
+    if not kind:
+        return ""
+    return f"{kind} REPORT - {every}" if every else f"{kind} REPORT"
+
+
+def _date_range(header: dict) -> str:
+    """"DATE : 03-Dec-2026  TO  04-Dec-2026", from the dates actually selected."""
+    def day(value):
+        if isinstance(value, datetime):
+            return value.strftime("%d-%b-%Y")
+        text = str(value or "").strip()
+        for pattern in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y", "%Y-%m-%dT%H:%M:%S",
+                        "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(text, pattern).strftime("%d-%b-%Y")
+            except ValueError:
+                continue
+        return text
+    frm, to = header.get("from_dt"), header.get("to_dt")
+    if frm is None and to is None:
+        return ""
+    return f"DATE : {day(frm)}  TO  {day(to)}"
+
+
+def _write_report_header(wb, ws, fmt, widths_px: List[int], header: dict) -> int:
+    """The whole report header. Returns the row the table header goes on.
 
     Both sheet renderers call this one helper, so their header blocks cannot
-    drift apart. The header row is derived from the metadata length rather than
-    fixed, so a longer block can never collide with it (in constant_memory mode
-    the later write would silently win and the metadata would be lost).
+    drift apart, and all four equipment types share a single implementation.
+    The table header row is derived from the metadata length rather than fixed,
+    so a longer block can never collide with it (in constant_memory mode the
+    later write would silently win and the metadata would be lost).
     """
-    _write_report_title(ws, fmt, last_col)
+    span = header_columns(widths_px)
+    last_col = len(span) - 1
+    # Any column added to reach the minimum header width needs a width of its
+    # own, or Excel lays the band out narrower than it was measured.
+    for ci in range(len(widths_px), len(span)):
+        ws.set_column(ci, ci, _SPARE_COL_PX / 7)
+    write_report_banner(wb, ws, fmt, widths_px)
+
+    ws.merge_range(TITLE_ROW, 0, TITLE_ROW, last_col,
+                   _report_title(header), fmt["report_title"])
+    ws.set_row(TITLE_ROW, 22)
+    ws.merge_range(DATE_ROW, 0, DATE_ROW, last_col,
+                   _date_range(header), fmt["date_range"])
+    ws.set_row(DATE_ROW, 20)
+
     meta = _meta_fields(header)
     for i, (k, v) in enumerate(meta):
         r = META_TOP + i
@@ -402,12 +563,11 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
     for ci, w in enumerate(widths):
         ws.set_column(ci, ci, w)
 
-    # Rows 0-1 — the plant name and its location. Row 2 is left empty as the
-    # spacer before the metadata block, so every row below keeps its place.
-    HDR = _write_report_header(ws, fmt, last_col, header)
+    # The three bordered header rows, then the metadata block.
+    HDR = _write_report_header(wb, ws, fmt, col_pixels(widths), header)
     for ci, col in enumerate(columns):
         ws.write(HDR, ci, label_fn(col), fmt["hdr"])
-    ws.set_row(HDR, 30)
+    ws.set_row(HDR, HDR_ROW_PT)
     ws.freeze_panes(HDR + 1, 0)
 
     if not rows:
@@ -472,13 +632,14 @@ def write_report_sheet_streaming(wb, fmt, sheet_name: str, header: dict,
     # Width seed = the header label (same as the batch renderer's starting point).
     widths = [max((len(x) for x in label_fn(col).split()), default=8) + 2 for col in columns]
 
-    # Report header block — identical rows/heights to write_report_sheet. Row 0 is the
-    # ONLY title line; row 1 is an EMPTY spacer (the equipment name is not repeated here
-    # — it appears only in the metadata block below).
-    HDR = _write_report_header(ws, fmt, last_col, header)
+    # Report header block — identical rows/heights to write_report_sheet. The
+    # widths are only seeds here (they grow as rows stream by), so the header's
+    # section split is computed from them; the merge is by column, so it stays
+    # correct however the columns end up.
+    HDR = _write_report_header(wb, ws, fmt, col_pixels(widths), header)
     for ci, col in enumerate(columns):
         ws.write(HDR, ci, label_fn(col), fmt["hdr"])
-    ws.set_row(HDR, 30)
+    ws.set_row(HDR, HDR_ROW_PT)
     ws.freeze_panes(HDR + 1, 0)
 
     # Hot-path locals: on a large export this loop runs millions of times, so binding
@@ -698,7 +859,7 @@ def write_sectioned_sheet(wb, fmt, sheet_name: str, header: dict,
     # Report header block — no merged cells, and the same logos, heading and
     # metadata as every other sheet. The per-sheet subtitle ("String Combiner —
     # INV1 — 21 SMB sections") is deliberately not written.
-    _write_report_header(ws, fmt, last_col, header)
+    _write_report_header(wb, ws, fmt, col_pixels(widths), header)
 
     # Print scale is derived from the final column widths, so it must be computed
     # after auto-fit but before the sections are written (rows_per_page warns on
