@@ -292,7 +292,7 @@ def test_live():
                 ms = mwb[sheet_name]
                 hdr = int(ms.freeze_panes[1:]) - 1
                 pairs = [(ms.cell(r, 1).value, ms.cell(r, 2).value)
-                         for r in range(2, hdr)
+                         for r in range(3, hdr)
                          if ms.cell(r, 1).value not in (None, "")
                          and ms.cell(r, 2).value not in (None, "")]
                 check(f"{sheet_name}: seven metadata fields in order",
@@ -305,8 +305,18 @@ def test_live():
                                 if isinstance(ms.cell(r, c).value, str)
                                 and ms.cell(r, c).value.strip() in gone})
                 check(f"{sheet_name}: removed fields absent", stray, [])
-            check("A1 is the plant name and nothing else",
-                  mwb["ICR1_Inverter_1"].cell(1, 1).value, site.SITE_NAME)
+            # Every worksheet of every workbook carries both heading lines.
+            check("A1 is the plant name, upper-cased",
+                  mwb["ICR1_Inverter_1"].cell(1, 1).value, site.SITE_NAME.upper())
+            check("A2 is the location, upper-cased",
+                  mwb["ICR1_Inverter_1"].cell(2, 1).value, site.SITE_LOCATION.upper())
+            check("on EVERY sheet, not just the first",
+                  sorted({(mwb[n].cell(1, 1).value, mwb[n].cell(2, 1).value)
+                          for n in mwb.sheetnames}),
+                  [(site.SITE_NAME.upper(), site.SITE_LOCATION.upper())])
+            check("the heading is written once, not twice",
+                  [mwb["ICR1_Inverter_1"].cell(r, 1).value for r in (3, 4)][0]
+                  not in (site.SITE_NAME.upper(), site.SITE_LOCATION.upper()), True)
         except ImportError:
             skip("metadata band", "openpyxl not installed")
 
@@ -357,6 +367,8 @@ def test_live():
         # plus a separate outgoing feeder — 13 tables. ICR2 has one combined
         # incoming-outgoing feeder, so 5. The asymmetry is the plant's.
         check("the picker offers the two control rooms", site.MFM_GROUPS, ["ICR1", "ICR2"])
+        # MFM_BAYS holds the equipment names; bay_sheets prefixes them with the
+        # room, which is what reaches the tab.
         check("ICR1 is the thirteen requested worksheets",
               [n for n, _ in site.MFM_BAYS["ICR1"]],
               ["ACDB", "INC1_MFM", "INC2_MFM", "OG_MFM", "OG_ANNUNCIATOR", "OG_RELAY",
@@ -379,17 +391,20 @@ def test_live():
         both = site.mfm_bay_sheets(["ICR1", "ICR2"])
         check("both rooms give 18 worksheets", len(both), 18)
         check("and every name is unique", len({n for n, _ in both}), 18)
-        check("one room keeps the bare equipment names",
-              [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:2], ["ACDB", "INC1_MFM"])
-        check("only the shared name is prefixed",
-              sorted(n for n, _ in both if n.startswith(("ICR1_", "ICR2_"))),
-              ["ICR1_ACDB", "ICR2_ACDB"])
-        check("the rest keep their own names whichever room is selected",
-              [n for n, _ in both if not n.startswith(("ICR1_", "ICR2_"))],
-              ["INC1_MFM", "INC2_MFM", "OG_MFM", "OG_ANNUNCIATOR", "OG_RELAY",
-               "OG_VCB", "IC1_ANNUNCIATOR", "IC2_ANNUNCIATOR", "IC1_RELAY",
-               "IC2_RELAY", "IC1_VCB", "IC2_VCB", "ICOG_MFM", "ICOG_ANNUNCIATOR",
-               "ICOG_RELAY", "ICOG_VCB"])
+        # EVERY MFM tab carries its room, whether one is selected or both, so
+        # the tab strip alone says which room a sheet belongs to.
+        check("one room still prefixes every tab",
+              [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:2],
+              ["ICR1_ACDB", "ICR1_INC1_MFM"])
+        check("every tab of both rooms is prefixed",
+              [n for n, _ in both if not n.startswith(("ICR1_", "ICR2_"))], [])
+        check("thirteen ICR1 tabs then five ICR2 tabs",
+              [sum(1 for n, _ in both if n.startswith("ICR1_")),
+               sum(1 for n, _ in both if n.startswith("ICR2_"))], [13, 5])
+        # The tab's room must be the room that owns its table — a label alone
+        # would not keep the data apart.
+        check("each tab's room matches the table behind it",
+              [n for n, t in both if site.room_of("MFM", t) != n.split("_")[0]], [])
         check("every name is inside Excel's 31-char limit",
               max(len(n) for n, _ in both) <= 31, True)
 
@@ -415,6 +430,21 @@ def test_live():
                 groups.add(meta2.get("Equipment Group"))
             check("every sheet's Equipment is a control room", sorted(equips), ["ICR1", "ICR2"])
             check("and the group is MFM throughout", groups, {"MFM"})
+            # No sheet may carry a row from the other room — checked against the
+            # Equipment COLUMN of every data row, not the sheet's name.
+            strays = []
+            for n in mwb2.sheetnames:
+                ws3 = mwb2[n]
+                h3 = int(ws3.freeze_panes[1:]) - 1
+                heads3 = [c.value for c in ws3[h3]]
+                ei3 = heads3.index("Equipment")
+                room3 = n.split("_")[0]
+                for row3 in ws3.iter_rows(min_row=h3 + 1, values_only=True):
+                    v3 = row3[ei3]
+                    if isinstance(v3, str) and v3.startswith("ICR") and not v3.startswith(room3):
+                        strays.append((n, v3))
+                        break
+            check("no sheet holds a row from the other control room", strays, [])
         except ImportError:
             skip("mfm equipment row", "openpyxl not installed")
 
@@ -451,25 +481,29 @@ def test_live():
         check("thirteen worksheets for ICR1", len(breport["sheets"]), 13)
         check("MFM only — no category sheet",
               {"Inverter", "SMB", "IDT"} & {x["name"] for x in breport["sheets"]}, set())
-        check("each worksheet names its own equipment",
+        check("each worksheet reads its own table",
               [x["equipment"] for x in breport["sheets"]],
               [t for _, t in site.MFM_BAYS["ICR1"]])
+        check("and its tab carries the room",
+              [x["name"] for x in breport["sheets"]],
+              [f"ICR1_{n}" for n, _ in site.MFM_BAYS["ICR1"]])
         # No tag selection: a sheet shows everything its equipment measures, and a
         # relay's six contacts are not a meter's thirty-two channels.
         cols = {x["name"]: set(x["columns"]) - {"_equipment"} for x in breport["sheets"]}
         check("the outgoing meter carries its full channel set",
-              len(cols["OG_MFM"]) >= 30, True)
-        check("a relay carries only its own contacts", len(cols["IC1_RELAY"]), 6)
-        check("a breaker carries only its own contacts", len(cols["IC1_VCB"]), 9)
+              len(cols["ICR1_OG_MFM"]) >= 30, True)
+        check("a relay carries only its own contacts", len(cols["ICR1_IC1_RELAY"]), 6)
+        check("a breaker carries only its own contacts", len(cols["ICR1_IC1_VCB"]), 9)
         check("a meter's channels are not on a relay sheet",
-              "AVERAGE_LINE_VOLTAGE" in cols["IC1_RELAY"], False)
+              "AVERAGE_LINE_VOLTAGE" in cols["ICR1_IC1_RELAY"], False)
 
         try:
             from openpyxl import load_workbook as _lw2
             import io as _io2
             bwb = _lw2(_io2.BytesIO(bdata), read_only=True)
             check("the workbook opens with those thirteen sheets, in order",
-                  bwb.sheetnames, [n for n, _ in site.MFM_BAYS["ICR1"]])
+                  bwb.sheetnames,
+                  [f"ICR1_{n}" for n, _ in site.MFM_BAYS["ICR1"]])
         except ImportError:
             skip("mfm workbook read-back", "openpyxl not installed")
 

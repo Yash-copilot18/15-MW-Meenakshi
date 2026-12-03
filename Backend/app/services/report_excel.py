@@ -232,16 +232,26 @@ def _apply_wide_print_layout(ws, hdr_row: int, last_row: int, last_col: int,
 
 
 def _write_report_title(ws, fmt, last_col: int) -> None:
-    """Write the company report title at A1, LEFT-aligned at the top-left of the sheet.
+    """Write the two heading lines at the top-left of the sheet.
 
-    The title is a plain A1 write (NOT merged and NOT centered): left-aligned text simply
-    overflows the empty cells to its right, so "Kalyon Solar Monitoring"
-    always starts at Column A and never drifts toward the middle/right, regardless of how many
-    columns the report has. Applied via this one helper so every current/future sheet matches.
-    (`last_col` is accepted for a uniform call signature; the left-aligned title needs no span.)
+        A1  15 MW MEENAKSHI
+        A2  SIVAGANGAI DISTRICT, TAMIL NADU
+
+    Both are plain writes (NOT merged and NOT centered): left-aligned text simply
+    overflows the empty cells to its right, so the heading always starts at
+    column A and never drifts toward the middle whatever the report's width.
+    Every worksheet of every workbook goes through this one helper, so no sheet
+    can end up without the heading or with it written twice.
+
+    Upper-cased here rather than stored that way, so the site identity stays
+    readable everywhere else it is used.
+
+    (`last_col` is accepted for a uniform call signature; left-aligned text needs
+    no span.)
     """
-    ws.write(0, 0, COMPANY_TITLE, fmt["title"])
+    ws.write(0, 0, COMPANY_TITLE.upper(), fmt["title"])
     ws.set_row(0, 24)
+    ws.write(1, 0, _site.SITE_LOCATION.upper(), fmt["subtitle"])
 
 
 def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
@@ -283,10 +293,8 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
     for ci, w in enumerate(widths):
         ws.set_column(ci, ci, w)
 
-    # Row 0 — report title (the ONLY title line). Row 1 is left as an EMPTY spacer:
-    # the equipment name is not repeated here — it appears only in the metadata block
-    # below (Tracker Name / Equipment ID / …). Row positions are unchanged so the
-    # metadata, header and data rows keep their places and styling.
+    # Rows 0-1 — the plant name and its location. Row 2 is left empty as the
+    # spacer before the metadata block, so every row below keeps its place.
     _write_report_title(ws, fmt, last_col)
     ws.set_row(1, 18)
 

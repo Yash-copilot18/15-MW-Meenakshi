@@ -227,15 +227,24 @@ def bay_sheets(equipment_type: str, groups: List[str]) -> List[tuple]:
     because that is what the tab has to identify; which room it belongs to is in
     the sheet's own Equipment row.
 
-    Only a name that two selected rooms both use is prefixed with its room, and
-    then both of them are, because Excel cannot hold two sheets of one name.
-    Across MFM's two bays that is ACDB alone: ICR1's feeders are OG and IC1/IC2
-    while ICR2 has the single combined ICOG, so nothing else can clash. For IDT
-    both rooms call it IDT, so both are prefixed.
+    MFM prefixes EVERY tab with its room — ICR1_OG_MFM, ICR2_ICOG_VCB — so the
+    tab strip says which room each sheet belongs to without opening it. Naming
+    only the equipment left ICR1's and ICR2's sheets interleaved by name with no
+    marker between them, which reads as one undifferentiated set even though the
+    data was never mixed.
+
+    Every other bay type prefixes only a name that two selected rooms both use,
+    and then both of them, because Excel cannot hold two sheets of one name. For
+    IDT both rooms call it IDT, so one room gives "IDT" and both give
+    ICR1_IDT/ICR2_IDT.
     """
     bays = BAYS.get(equipment_type) or {}
     wanted = {str(x).upper() for x in (groups or [])}
     chosen = [g for g in bays if g in wanted]
+
+    if equipment_type == "MFM":
+        return [(f"{room}_{sheet}", table)
+                for room in chosen for sheet, table in bays[room]]
 
     seen: Dict[str, int] = {}
     for room in chosen:
