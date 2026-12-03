@@ -348,35 +348,24 @@ def expand_mfm(identifiers: List[str]) -> List[str]:
 def smb_sheets(tables: List[str]) -> List[tuple]:
     """[(worksheet name, table)] for every SMB table, in equipment order.
 
-    Ordered by control room, then inverter, then box number - so the workbook
-    reads ICR1 Inverter 1's boxes, then ICR1 Inverter 2's, and so on, and SMB10
-    follows SMB9 rather than SMB1.
+    A tab is named for its box and nothing else: SMB1, SMB2, SMB17. No control
+    room, no inverter, no suffix. ICR1_INVERTER2_SMB5 gives a worksheet titled
+    SMB5.
 
-    A tab is named for the box alone - SMB1, SMB2, SMB17. That is what the tab
-    has to identify; which inverter it hangs off is in the sheet's own Equipment
-    row, and repeating it on seventeen tabs says nothing.
-
-    A name is qualified only where the same box NUMBER appears in more than one
-    selected group, because Excel cannot hold two sheets of one name, and then
-    by as little as separates them:
-
-      · the control room first  - SMB1_ICR1, SMB1_ICR2
-      · the inverter, when one room contributes the clash - SMB1_ICR1_INV1,
-        SMB1_ICR1_INV2, since both of ICR1's inverters have an SMB1
-
-    The qualifier is a SUFFIX so every tab still begins with its box number,
-    which is what the tab strip is read for. Selecting all sixty boxes means
-    four different boxes are numbered SMB1, and one tab name cannot serve four
-    sheets, so every tab is qualified there - but it still reads SMB1_… first.
-
-    So selecting SMB1 of ICR1_INVERTER1 and SMB5 of ICR2_INVERTER1 still gives
-    plain SMB1 and SMB5: the numbers do not clash, so nothing needs qualifying.
+    Ordered by control room, then inverter, then box number, so the workbook
+    reads ICR1 Inverter 1's boxes, then ICR1 Inverter 2's, and SMB10 follows
+    SMB9 rather than SMB1.
 
     How many boxes there are is never assumed: the list is whatever the selected
     tables are, so an inverter with 17 gives 17 sheets and one with 13 gives 13.
 
-    The longest name this can produce is SMB17_ICR1_INV1, 15 characters, well
-    inside Excel's limit of 31.
+    Numbers repeat across inverters - all four have an SMB1 - so a workbook
+    holding boxes from more than one inverter has names that collide, and Excel
+    cannot hold two sheets of one name. `report_excel.safe_sheet_name` settles
+    that the only way left, by appending a counter: SMB5, then SMB5_1. Which
+    inverter each belongs to is in the sheet's own Equipment row and in the
+    Equipment column of every data row. Selecting one inverter - the usual case
+    - never collides, so its tabs are SMB1 … SMB17 exactly.
     """
     out = []
     for table in tables or []:
@@ -384,25 +373,7 @@ def smb_sheets(tables: List[str]) -> List[tuple]:
         if m:
             out.append((m.group(1).upper(), int(m.group(2)), int(m.group(3)), table))
     out.sort(key=lambda r: (r[0], r[1], r[2]))
-
-    # Which box numbers are claimed by more than one room, and by more than one
-    # inverter within a room.
-    rooms_per_box: Dict[int, set] = {}
-    parents_per_box: Dict[int, set] = {}
-    for icr, inv, box, _ in out:
-        rooms_per_box.setdefault(box, set()).add(icr)
-        parents_per_box.setdefault(box, set()).add((icr, inv))
-
-    named = []
-    for icr, inv, box, table in out:
-        if len(parents_per_box[box]) == 1:
-            name = f"SMB{box}"                      # nothing else claims it
-        elif len(rooms_per_box[box]) == len(parents_per_box[box]):
-            name = f"SMB{box}_{icr}"                # one per room: the room is enough
-        else:
-            name = f"SMB{box}_{icr}_INV{inv}"       # two inverters of one room
-        named.append((name, table))
-    return named
+    return [(f"SMB{box}", table) for _, _, box, table in out]
 
 
 DGR_TODAY_GEN = {inv: f"{inv}_TODAY_GENERATION" for inv in INVERTERS}

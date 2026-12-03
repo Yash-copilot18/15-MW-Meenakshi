@@ -652,10 +652,14 @@ def test_live():
         smb_tables = list((EQUIPMENT_REGISTRY.get("SMB") or {}).get("tables") or [])
         sheets = site.smb_sheets(smb_tables)
         check("sixty combiner boxes", len(sheets), 60)
-        check("sheet names unique", len({n for n, _ in sheets}), 60)
+        # The NAME is the box and nothing else, so the sixty raw names are not
+        # unique — four boxes are SMB1. safe_sheet_name settles that when the
+        # sheets are written; see the workbook check further down.
+        check("a name is the box alone, never an identifier",
+              [n for n, _ in sheets if "ICR" in n or "INV" in n], [])
         check("inside Excel's 31-char limit", max(len(n) for n, _ in sheets) <= 31, True)
         check("first and last sheet", [sheets[0][0], sheets[-1][0]],
-              ["SMB1_ICR1_INV1", "SMB13_ICR2_INV2"])
+              ["SMB1", "SMB13"])
         # 17 boxes on each ICR1 inverter, 13 on each ICR2 inverter, numbered
         # contiguously and ordered SMB9 -> SMB10 rather than SMB1 -> SMB10.
         # Grouped by the TABLE each sheet reads, not by parsing its tab name:
@@ -712,29 +716,37 @@ def test_live():
 
         check("numbers that do not clash keep the bare name, even across rooms",
               tabs_for("ICR1_INVERTER1_SMB1", "ICR2_INVERTER1_SMB5"), ["SMB1", "SMB5"])
-        check("a number claimed by two rooms is qualified by the room",
+        check("the same number from two rooms is still just the box",
               tabs_for("ICR1_INVERTER1_SMB1", "ICR2_INVERTER1_SMB1"),
-              ["SMB1_ICR1", "SMB1_ICR2"])
-        check("a number claimed by two inverters of ONE room needs the inverter",
+              ["SMB1", "SMB1"])
+        check("and from two inverters of one room",
               tabs_for("ICR1_INVERTER1_SMB1", "ICR1_INVERTER2_SMB1"),
-              ["SMB1_ICR1_INV1", "SMB1_ICR1_INV2"])
-        check("only the clashing number is qualified",
-              sorted(tabs_for("ICR1_INVERTER1_SMB3", "ICR2_INVERTER2_SMB3",
-                              "ICR1_INVERTER1_SMB9")),
-              ["SMB3_ICR1", "SMB3_ICR2", "SMB9"])
-        # Whatever the selection, a tab begins with its own box number.
-        check("every tab begins with its box number",
-              [n for n in tabs_for(*smb_tables) if not n.startswith("SMB")], [])
+              ["SMB1", "SMB1"])
+        check("no name carries a room or inverter, whatever the selection",
+              [n for n in tabs_for(*smb_tables) if "ICR" in n or "INV" in n], [])
+
+        # Writing them is where a duplicate has to be settled, because Excel
+        # cannot hold two sheets of one name. The counter safe_sheet_name adds
+        # is the only text that may follow the box number.
+        from app.services.report_excel import safe_sheet_name as _ssn
+        used_names: set = set()
+        titles = [_ssn(n, used_names) for n, _ in site.smb_sheets(smb_tables)]
+        check("all sixty written titles are unique", len(set(titles)), 60)
+        check("and none of them names a room or inverter",
+              [t for t in titles if "ICR" in t or "INV" in t], [])
+        check("the first inverter's seventeen are the plain names",
+              titles[:17], [f"SMB{i}" for i in range(1, 18)])
         check("one inverter: every tab is the box alone",
               tabs_for(*per_inv["ICR2_INVERTER1"]),
               [f"SMB{i}" for i in range(1, 14)])
 
-        # Select All: every number is claimed by both rooms and by both of
-        # ICR1's inverters, so every tab carries its parent — and all 60 differ.
+        # Select All names sixty boxes, of which only seventeen numbers exist,
+        # so the raw names repeat by design — uniqueness is settled when the
+        # sheets are written, asserted above.
         all_tabs = tabs_for(*smb_tables)
-        check("Select All gives 60 unique tabs",
-              (len(all_tabs), len(set(all_tabs))), (60, 60))
-        check("every tab is inside Excel's 31-character limit",
+        check("Select All names sixty boxes", len(all_tabs), 60)
+        check("drawn from seventeen box numbers", len(set(all_tabs)), 17)
+        check("every name is inside Excel's 31-character limit",
               max(len(n) for n in all_tabs) <= 31, True)
 
         mixed_boxes = per_inv["ICR1_INVERTER1"][:2] + per_inv["ICR2_INVERTER1"][:2]
@@ -745,9 +757,9 @@ def test_live():
             agg_function="avg", page=1, page_size=10000)
         _, _, rep_mix = w4.build_smbs(req_mix)
         check("two inverters: a worksheet per selected box", len(rep_mix["sheets"]), 4)
-        check("their tabs are qualified by room, after the number",
+        check("their tabs are the box numbers",
               [x["name"] for x in rep_mix["sheets"]],
-              ["SMB1_ICR1", "SMB2_ICR1", "SMB1_ICR2", "SMB2_ICR2"])
+              ["SMB1", "SMB2", "SMB1", "SMB2"])
         check("each sheet keeps its own parent in the metadata",
               [site.smb_parent(x["equipment"]) for x in rep_mix["sheets"]],
               ["ICR1_INVERTER1", "ICR1_INVERTER1", "ICR2_INVERTER1", "ICR2_INVERTER1"])
