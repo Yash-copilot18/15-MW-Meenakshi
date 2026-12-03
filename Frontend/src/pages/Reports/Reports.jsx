@@ -1313,20 +1313,31 @@ export default function Reports() {
       // browser: the file in the reports folder is the only one.
       if (!info?.filename) throw new Error('The server returned no stored filename')
 
-      // Where it went, the per-sheet counts, the duplicate total and any
-      // per-equipment error go to the console, so a support question can still be
-      // answered without putting a server path in front of the user.
-      const filled = (info.sheets || []).filter(sh => sh.records > 0)
-      console.log(`[Export] workbook ${info.filename} — ${(info.bytes / 1024).toFixed(1)} KB in `
-                + `${((performance.now() - t0) / 1000).toFixed(1)}s`, info.path, info.sheets)
-      if (info.quality) console.log('[Export] data quality:', info.quality)
+      // An export can produce more than one workbook: SMB splits by control
+      // room, so selecting boxes in both gives ICR1_Report and ICR2_Report.
+      // `files` carries them all; the older single-file fields describe the
+      // first, so a caller that predates the split still works.
+      const files = info.files?.length ? info.files : [info]
+      const filled = files.some(f => (f.sheets || []).some(sh => sh.records > 0))
+
+      // Where they went, the per-sheet counts, the duplicate totals and any
+      // per-equipment error go to the console, so a support question can still
+      // be answered without putting a server path in front of the user.
+      console.log(`[Export] ${files.length} workbook(s) in `
+                + `${((performance.now() - t0) / 1000).toFixed(1)}s`,
+                files.map(f => ({ file: f.filename, path: f.path, sheets: f.sheets?.length })))
+      files.forEach(f => f.quality && console.log(`[Export] ${f.filename} quality:`, f.quality))
       if (info.errors?.length) console.warn('[Export] per-equipment errors:', info.errors)
+
       // An export that returned nothing is not reported as a plain success: the
-      // four worksheets exist but carry no readings, and the user should know.
+      // worksheets exist but carry no readings, and the user should know.
       const where = info.folder || 'the reports folder'
-      showToast(filled.length
-        ? `Excel report saved successfully in ${where}.`
-        : `Excel report saved in ${where} — no records in the selected range.`)
+      const what = files.length > 1
+        ? `${files.length} Excel reports (${files.map(f => f.filename.split('_Report')[0]).join(', ')})`
+        : 'Excel report'
+      showToast(filled
+        ? `${what} saved successfully in ${where}.`
+        : `${what} saved in ${where} — no records in the selected range.`)
       if (info.truncated?.length) {
         showToast(`Row cap reached on: ${info.truncated.join(', ')}. Narrow the range or widen the interval.`,
                   'error')

@@ -708,53 +708,83 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
 
     if eq_type == "Inverter":
         _require_known({tbl for _, tbl in site.INVERTER_SHEETS}, "four inverters")
-        data, filename, report = workbook_layouts.build_inverters(req)
+        built = [workbook_layouts.build_inverters(req)]
     elif eq_type == "SMB":
         _require_known(set(EQUIPMENT_REGISTRY["SMB"].get("tables") or []),
                        "combiner boxes")
-        data, filename, report = workbook_layouts.build_smbs(req)
+        # One workbook per CONTROL ROOM: ICR1_Report.xlsx and ICR2_Report.xlsx.
+        # Selecting boxes from one room gives one file, from both gives two, and
+        # neither can hold a row from the other because they are built from
+        # disjoint table lists.
+        built = workbook_layouts.build_smbs_by_room(req)
     elif site.is_grouped_type(eq_type):
         # The identifier is a control room, so the check is against those (a bay
         # table is still accepted and maps back to the room that owns it).
         _require_known(set(site.groups_for(eq_type))
                        | {t for pairs in site.BAYS[eq_type].values() for _, t in pairs},
                        "control rooms")
-        data, filename, report = workbook_layouts.build_bays(req)
+        built = [workbook_layouts.build_bays(req)]
     else:
-        data, filename, report = workbook_layouts.build(req, bool(req.include_all_types))
+        built = [workbook_layouts.build(req, bool(req.include_all_types))]
 
-    try:
-        path = report_store.save(report_store.KIND_EXCEL, filename, data)
-    except report_store.ReportStorageError as exc:
-        # The workbook built but could not be kept. That is a real failure for a
-        # feature whose point is durable storage, so it is reported as one, and
-        # the caller must not show a success message.
-        logger.error("Workbook could not be stored: %s", exc)
-        raise HTTPException(507, detail=str(exc)) from exc
-
-    # Only claim success for a file that is actually on disk with the right size.
-    try:
-        written = os.path.getsize(path)
-    except OSError as exc:
-        raise HTTPException(507, detail=f"Workbook vanished after writing: {exc}") from exc
-    if written != len(data):
-        raise HTTPException(
-            507, detail=f"Workbook was written short: {written} of {len(data)} bytes at {path}")
-
-    stored_name = os.path.basename(path)
     period = f"{fmt_ts(req.from_datetime)} to {fmt_ts(req.to_datetime)}"
-    report_store.record(stored_name, {
-        "category": eq_type,
-        "period":   period,
-        "rows":     sum(s["records"] for s in report["sheets"]),
-        "sheets":   [{"name": s["name"], "records": s["records"]} for s in report["sheets"]],
-    })
 
-    logger.info("Workbook export | layout=%s | %d bytes | stored %s | %.0f ms",
+    def _store(one_data: bytes, one_name: str, one_report: dict) -> dict:
+        """Write one workbook and describe it. Never reports a file it cannot verify."""
+        try:
+            stored_path = report_store.save(report_store.KIND_EXCEL, one_name, one_data)
+        except report_store.ReportStorageError as exc:
+            # The workbook built but could not be kept. That is a real failure
+            # for a feature whose point is durable storage, so it is reported as
+            # one, and the caller must not show a success message.
+            logger.error("Workbook could not be stored: %s", exc)
+            raise HTTPException(507, detail=str(exc)) from exc
+        # Only claim success for a file on disk with the right size.
+        try:
+            size = os.path.getsize(stored_path)
+        except OSError as exc:
+            raise HTTPException(507, detail=f"Workbook vanished after writing: {exc}") from exc
+        if size != len(one_data):
+            raise HTTPException(
+                507, detail=f"Workbook was written short: {size} of {len(one_data)} "
+                            f"bytes at {stored_path}")
+        name = os.path.basename(stored_path)
+        report_store.record(name, {
+            "category": eq_type,
+            "period":   period,
+            "rows":     sum(x["records"] for x in one_report["sheets"]),
+            "sheets":   [{"name": x["name"], "records": x["records"]}
+                         for x in one_report["sheets"]],
+        })
+        return {
+            "filename":     name,
+            "path":         stored_path,
+            "folder":       os.path.basename(os.path.dirname(stored_path)),
+            "directory":    os.path.dirname(stored_path),
+            "bytes":        size,
+            "group":        one_report.get("group", ""),
+            "download_url": f"/api/v1/reports-v2/export/file/excel/{name}",
+            "sheets":       one_report["sheets"],
+            "quality":      one_report["quality"],
+        }
+
+    files = [_store(d, f, r) for d, f, r in built]
+    data, filename, report = built[0]
+    primary = files[0]
+    path, written, stored_name = primary["path"], primary["bytes"], primary["filename"]
+
+    logger.info("Workbook export | layout=%s | %d file(s) | %s | %.0f ms",
                 report.get("layout") or
                 ("all four types" if req.include_all_types else req.equipment_type),
-                len(data), stored_name, (time.perf_counter() - t0) * 1000)
+                len(files), ", ".join(f["filename"] for f in files),
+                (time.perf_counter() - t0) * 1000)
     return {
+        # Every workbook this export produced. SMB splits by control room, so a
+        # selection spanning both gives two; every other report gives one. The
+        # single-file fields below describe files[0] and are kept so a caller
+        # that predates the split still works.
+        "files":        files,
+        "file_count":   len(files),
         "filename":     stored_name,
         "path":         path,
         # The folder's own name, so a message about where the report went can be

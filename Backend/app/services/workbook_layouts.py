@@ -481,6 +481,50 @@ SMB_NO_RECORDS   = ("No data available — {sheet} returned no records for "
 SMB_SHEET_ROW_BUDGET = 20_000
 
 
+def build_smbs_by_room(req, progress: Optional[Callable[[int, str], None]] = None):
+    """One workbook PER CONTROL ROOM. Returns [(bytes, filename, report), …].
+
+    Selecting boxes in one room gives one workbook; selecting across both gives
+    two, ICR1_Report and ICR2_Report. They are built from disjoint table lists,
+    so neither can hold a row belonging to the other - the separation is in what
+    each workbook is built from, not in how its sheets are labelled.
+
+    Splitting this way also lets a tab be the box number alone in the common
+    case. It does not remove every clash: ICR1 has TWO inverters, each with its
+    own SMB1 to SMB17, so an ICR1 workbook covering both still has repeated
+    numbers and `safe_sheet_name` appends a counter to the second. Only one
+    workbook per INVERTER would avoid that entirely.
+
+    A selection with no recognisable room falls back to a single workbook, so
+    nothing is lost.
+    """
+    import copy
+
+    asked = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
+    by_room: Dict[str, List[str]] = {}
+    for table in asked:
+        parent = site.smb_parent(table)
+        room = parent.split("_")[0] if parent else ""
+        by_room.setdefault(room, []).append(table)
+
+    if not by_room or list(by_room) == [""]:
+        return [build_smbs(req, progress)]
+
+    out = []
+    for room in sorted(by_room):
+        tables = by_room[room]
+        sub = copy.copy(req)
+        sub.equipment_ids = tables
+        sub.equipment_id = tables[0]
+        data, filename, report = build_smbs(sub, progress)
+        report["group"] = room
+        # Rebuild the name now the room is known.
+        stamp = report["generated_at"].replace("T", "_").replace(":", "-")
+        filename = f"{room}_Report_{stamp}.xlsx" if room else filename
+        out.append((data, filename, report))
+    return out
+
+
 def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
     """One workbook, one worksheet per combiner box. Returns (bytes, filename, report)."""
     import io
@@ -613,7 +657,14 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
 
     report["quality"] = data_quality.combine(all_quality) if all_quality else None
     report["row_budget_per_sheet"] = SMB_SHEET_ROW_BUDGET
-    filename = f"Meenakshi_SMB_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+    # A workbook holding one control room's boxes is named for that room, as
+    # ICR1_Report.xlsx. The timestamp keeps a later export from colliding with
+    # an earlier one; report_store would rename a collision anyway, but a name
+    # that already differs is easier to read in the folder.
+    stamp = generated_at.strftime('%Y-%m-%d_%H-%M-%S')
+    room = report.get("group") or ""
+    filename = (f"{room}_Report_{stamp}.xlsx" if room
+                else f"Meenakshi_SMB_Report_{stamp}.xlsx")
 
     logger.info("SMB workbook | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
                 len(report["sheets"]),

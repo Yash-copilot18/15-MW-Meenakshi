@@ -766,6 +766,49 @@ def test_live():
         check("and the Equipment column keeps the full identifier",
               [x["equipment"] for x in rep_mix["sheets"]], mixed_boxes)
 
+        # ── One workbook per control room ─────────────────────────────────────
+        def by_room(tables):
+            r = ReportDataRequest(
+                equipment_type="SMB", equipment_id=tables[0], equipment_ids=tables,
+                tags=["DC_POWER"], from_datetime="2026-11-13T10:00:00",
+                to_datetime="2026-11-13T12:00:00", interval="hourly",
+                agg_function="avg", page=1, page_size=100000)
+            return w4.build_smbs_by_room(r)
+
+        one_room = by_room(per_inv["ICR1_INVERTER1"])
+        check("boxes in one room give one workbook", len(one_room), 1)
+        check("named for that room", one_room[0][1].startswith("ICR1_Report_"), True)
+        check("its tabs are the plain box names",
+              [x["name"] for x in one_room[0][2]["sheets"]],
+              [f"SMB{i}" for i in range(1, 18)])
+
+        two_rooms = by_room(per_inv["ICR1_INVERTER1"] + per_inv["ICR2_INVERTER1"])
+        check("boxes in both rooms give two workbooks", len(two_rooms), 2)
+        check("named for their rooms",
+              [f.startswith("ICR1_Report_") for _, f, _ in two_rooms[:1]]
+              + [f.startswith("ICR2_Report_") for _, f, _ in two_rooms[1:]], [True, True])
+        # Neither workbook can hold the other's data: they are built from
+        # disjoint table lists, so the check is on the tables themselves.
+        for (_, fname, rep) in two_rooms:
+            room = fname.split("_")[0]
+            check(f"{room} workbook reads only {room} tables",
+                  [x["equipment"] for x in rep["sheets"]
+                   if not str(x["equipment"]).startswith(room)], [])
+        check("worksheet counts match the boxes selected per room",
+              [len(r[2]["sheets"]) for r in two_rooms], [17, 13])
+
+        partial = by_room(per_inv["ICR1_INVERTER1"][:3] + per_inv["ICR2_INVERTER2"][:4])
+        check("a partial selection carries only what was chosen",
+              [len(r[2]["sheets"]) for r in partial], [3, 4])
+        check("and no unselected box sneaks in",
+              sorted(x["equipment"] for r in partial for x in r[2]["sheets"]),
+              sorted(per_inv["ICR1_INVERTER1"][:3] + per_inv["ICR2_INVERTER2"][:4]))
+
+        every = by_room(smb_tables)
+        check("Select All gives two workbooks", len(every), 2)
+        check("holding 34 and 26 boxes — both inverters of each room",
+              [len(r[2]["sheets"]) for r in every], [34, 26])
+
         sreq = ReportDataRequest(
             equipment_type="SMB", equipment_id=sheets[0][1],
             equipment_ids=[sheets[0][1], sheets[-1][1]],
