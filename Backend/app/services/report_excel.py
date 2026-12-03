@@ -473,22 +473,22 @@ def _report_title(header: dict) -> str:
 
 
 def _date_range(header: dict) -> str:
-    """"DATE : 03-Dec-2026  TO  04-Dec-2026", from the dates actually selected."""
+    """"DATE: 23/10/2026 TO 01/12/2026", from the dates actually selected."""
     def day(value):
         if isinstance(value, datetime):
-            return value.strftime("%d-%b-%Y")
+            return value.strftime("%d/%m/%Y")
         text = str(value or "").strip()
         for pattern in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y", "%Y-%m-%dT%H:%M:%S",
                         "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
             try:
-                return datetime.strptime(text, pattern).strftime("%d-%b-%Y")
+                return datetime.strptime(text, pattern).strftime("%d/%m/%Y")
             except ValueError:
                 continue
         return text
     frm, to = header.get("from_dt"), header.get("to_dt")
     if frm is None and to is None:
         return ""
-    return f"DATE : {day(frm)}  TO  {day(to)}"
+    return f"DATE: {day(frm)} TO {day(to)}"
 
 
 def _write_report_header(wb, ws, fmt, widths_px: List[int], header: dict) -> int:
@@ -521,7 +521,7 @@ def _write_report_header(wb, ws, fmt, widths_px: List[int], header: dict) -> int
         ws.write(r, 0, k, fmt["meta_lbl"])
         ws.write(r, 1, str(v), fmt["meta"])
         ws.set_row(r, 14)
-    return max(META_TOP + 7, META_TOP + len(meta) + 1)
+    return META_TOP + len(meta) + 1
 
 
 def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
@@ -593,9 +593,6 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
                 ws.write(r, ci, str(v), fmt["txt_even" if even else "txt_odd"])
         r += 1
 
-    ws.write(r, 0,
-             f"{len(rows):,} records  ·  Generated {time.strftime('%d/%m/%Y %H:%M:%S')}",
-             fmt["foot"])
     ws.autofilter(HDR, 0, r - 1, last_col)
 
     if wide_print_layout:
@@ -689,9 +686,6 @@ def write_report_sheet_streaming(wb, fmt, sheet_name: str, header: dict,
         if wide_print_layout:
             _apply_wide_print_layout(ws, HDR, HDR + 1, last_col, sheet_name)
     else:
-        ws.write(r, 0,
-                 f"{count:,} records  ·  Generated {time.strftime('%d/%m/%Y %H:%M:%S')}",
-                 fmt["foot"])
         ws.autofilter(HDR, 0, r - 1, last_col)
         if wide_print_layout:
             _apply_wide_print_layout(ws, HDR, r, last_col, sheet_name)
@@ -917,8 +911,8 @@ def write_sectioned_sheet(wb, fmt, sheet_name: str, header: dict,
                     ws.write(r, ci, str(v), fmt["txt_even" if even else "txt_odd"])
             r += 1
 
-        # Per-section footer, then the readability gap before the next section.
-        ws.write(r, 0, f"{len(body):,} records", fmt["foot"])
+        # The readability gap before the next section (no per-section footer -
+        # a count line under the data read as data).
         r += 1 + _BLANK_ROWS_BETWEEN
         if len(body) > rows_per_page:
             overflow.append(f"{title} ({len(body)} rows)")

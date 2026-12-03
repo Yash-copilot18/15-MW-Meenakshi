@@ -296,34 +296,42 @@ def test_live():
         check("unknown identifier produced no rows",
               sum(s["records"] for s in breport["sheets"]), 0)
 
-        # The metadata band: exactly seven fields, in order, and none of the ones
-        # that were removed — checked in the WORKBOOK's own cells, because the
-        # point of this assertion is what Excel shows, not what the list says.
+        # The metadata band: two fields, in order, and none of the ones that
+        # were removed — checked in the WORKBOOK's own cells, because the point
+        # of this assertion is what Excel shows, not what the list says. The
+        # equipment, interval and dates live in the three header rows above, so
+        # repeating them here only made the reader read the same facts twice.
         try:
             from openpyxl import load_workbook as _lw0
             import io as _io0
             mwb = _lw0(_io0.BytesIO(idata))
-            want = ["Equipment Group", "Equipment", "From", "To", "Interval",
-                    "Aggregation", "Generated"]
+            want = ["Equipment Group", "Aggregation"]
             gone = {"Plant", "Location", "Records", "Source Records",
-                    "Unique Measurements", "Duplicates Removed", "Conflicts Flagged"}
+                    "Unique Measurements", "Duplicates Removed", "Conflicts Flagged",
+                    "Equipment", "From", "To", "Interval", "Generated"}
             for sheet_name, table_name in site.INVERTER_SHEETS:
                 ms = mwb[sheet_name]
                 hdr = int(ms.freeze_panes[1:]) - 1
                 pairs = [(ms.cell(r, 1).value, ms.cell(r, 2).value)
-                         for r in range(3, hdr)
+                         for r in range(report_excel.DATE_ROW + 2, hdr)
                          if ms.cell(r, 1).value not in (None, "")
                          and ms.cell(r, 2).value not in (None, "")]
-                check(f"{sheet_name}: seven metadata fields in order",
+                check(f"{sheet_name}: two metadata fields in order",
                       [str(k) for k, _ in pairs], want)
-                check(f"{sheet_name}: names its own equipment",
-                      dict(pairs).get("Equipment"), table_name)
+                check(f"{sheet_name}: its equipment group",
+                      dict(pairs).get("Equipment Group"), "INVERTER")
                 stray = sorted({str(ms.cell(r, c).value).strip()
-                                for r in range(1, hdr + 1)
+                                for r in range(report_excel.DATE_ROW + 2, hdr + 1)
                                 for c in range(1, (ms.max_column or 1) + 1)
                                 if isinstance(ms.cell(r, c).value, str)
                                 and ms.cell(r, c).value.strip() in gone})
                 check(f"{sheet_name}: removed fields absent", stray, [])
+                # Nothing is written under the last data row - the count and
+                # "Generated" line that used to sit there read as data.
+                last = max((c.row for c in ms["A"] if c.value is not None), default=0)
+                check(f"{sheet_name}: no footer under the table",
+                      ms.cell(last, 1).value not in (None, "")
+                      and "records" not in str(ms.cell(last, 1).value), True)
             # Plant name and location on ONE line, in ONE cell, on every sheet.
             check("plant and location on a single line",
                   plant_line(mwb["ICR1_Inverter_1"]),
@@ -342,10 +350,15 @@ def test_live():
             check("the same title on every sheet",
                   sorted({mwb[n].cell(TITLE_ROW, 1).value for n in mwb.sheetnames}),
                   [f"INVERTER REPORT - {intervals.interval_label(ireq.interval).upper()}"])
-            check("the date row carries the selected range, DD-MMM-YYYY",
+            check("the date row carries the selected range, DD/MM/YYYY",
                   mwb["ICR1_Inverter_1"].cell(DATE_ROW, 1).value,
-                  f"DATE : {ireq.from_datetime.strftime('%d-%b-%Y')}"
-                  f"  TO  {ireq.to_datetime.strftime('%d-%b-%Y')}")
+                  f"DATE: {ireq.from_datetime.strftime('%d/%m/%Y')}"
+                  f" TO {ireq.to_datetime.strftime('%d/%m/%Y')}")
+            check("and only once in the sheet",
+                  sum(1 for r in range(1, 40)
+                      for c in range(1, 4)
+                      if isinstance(mwb["ICR1_Inverter_1"].cell(r, c).value, str)
+                      and mwb["ICR1_Inverter_1"].cell(r, c).value.startswith("DATE:")), 1)
             # Both marks ride above the heading on every worksheet: ACE RenewTech
             # on the left, Trinity Touch at the right-hand end. Read from the
             # package itself - openpyxl drops images when Pillow is absent, so
@@ -499,15 +512,18 @@ def test_live():
             from openpyxl import load_workbook as _lw3
             import io as _io3
             mwb2 = _lw3(_io3.BytesIO(mdata2))
-            equips, groups = set(), set()
+            rooms, groups = set(), set()
             for n in mwb2.sheetnames:
                 ws2 = mwb2[n]
                 h2 = int(ws2.freeze_panes[1:]) - 1
                 meta2 = {ws2.cell(r, 1).value: ws2.cell(r, 2).value
-                         for r in range(2, h2) if ws2.cell(r, 1).value}
-                equips.add(meta2.get("Equipment"))
+                         for r in range(report_excel.DATE_ROW + 2, h2)
+                         if ws2.cell(r, 1).value}
                 groups.add(meta2.get("Equipment Group"))
-            check("every sheet's Equipment is a control room", sorted(equips), ["ICR1", "ICR2"])
+                rooms.add(n.split("_")[0])
+            # The control room is the tab's own prefix now that the Equipment
+            # metadata row is gone; the group row still says which report it is.
+            check("every sheet belongs to a control room", sorted(rooms), ["ICR1", "ICR2"])
             check("and the group is MFM throughout", groups, {"MFM"})
             # No sheet may carry a row from the other room — checked against the
             # Equipment COLUMN of every data row, not the sheet's name.

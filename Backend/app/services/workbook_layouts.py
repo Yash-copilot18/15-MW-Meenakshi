@@ -66,21 +66,18 @@ NO_RECORDS   = ("No data available — {type} returned no records for "
 def _meta_block(group, equipment, req, interval_label, agg_label, generated_at):
     """The metadata rows at the top of EVERY worksheet, in this order.
 
-    Seven fields and no more. The plant is already named in the title at A1, so
-    Plant and Location would repeat it; record counts and duplicate statistics
-    are not part of the report an engineer reads and travel in the API response
-    instead. Every layout calls this, so the four report types cannot drift
-    apart - they had, with the inverter sheets on seven fields and the rest on
-    nine or fourteen.
+    Two fields and no more. The equipment, the interval and the dates are all
+    in the three header rows directly above, so repeating them here only made
+    the reader scroll past the same facts twice; the plant is in the heading,
+    and record counts and duplicate statistics travel in the API response
+    instead of the sheet. Aggregation stays because nothing else shows it.
+
+    The arguments the rows no longer use are still accepted, so every caller
+    reads the same and the dropped fields are visible in one place.
     """
     return [
         ("Equipment Group", group),
-        ("Equipment",       equipment),
-        ("From",            _fmt_dt(req.from_datetime)),
-        ("To",              _fmt_dt(req.to_datetime)),
-        ("Interval",        interval_label),
         ("Aggregation",     agg_label),
-        ("Generated",       generated_at.strftime("%d/%m/%Y %H:%M:%S")),
     ]
 
 
