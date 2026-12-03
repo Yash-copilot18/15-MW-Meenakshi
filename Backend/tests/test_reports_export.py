@@ -674,6 +674,51 @@ def test_live():
         check("every mapped table is a real SMB table",
               sorted(t for _, t in sheets if t not in set(smb_tables)), [])
 
+        # One worksheet per SELECTED box, never a fixed sixty: an inverter with
+        # 17 boxes gives 17 sheets and one with 13 gives 13, counted from the
+        # schema rather than assumed.
+        per_inv = {}
+        for t in smb_tables:
+            per_inv.setdefault(site.smb_parent(t), []).append(t)
+        check("the plant's boxes per inverter",
+              {k: len(v) for k, v in sorted(per_inv.items())},
+              {"ICR1_INVERTER1": 17, "ICR1_INVERTER2": 17,
+               "ICR2_INVERTER1": 13, "ICR2_INVERTER2": 13})
+
+        for parent, boxes in sorted(per_inv.items()):
+            req_one = ReportDataRequest(
+                equipment_type="SMB", equipment_id=boxes[0], equipment_ids=boxes,
+                tags=["DC_POWER"], from_datetime="2026-11-13T10:00:00",
+                to_datetime="2026-11-13T12:00:00", interval="hourly",
+                agg_function="avg", page=1, page_size=10000)
+            _, _, rep_one = w4.build_smbs(req_one)
+            check(f"{parent}: one worksheet per box",
+                  len(rep_one["sheets"]), len(boxes))
+            # A single inverter's tabs name the box alone, in natural order.
+            check(f"{parent}: tabs are the bare box names",
+                  [x["name"] for x in rep_one["sheets"]],
+                  [f"SMB{i}" for i in range(1, len(boxes) + 1)])
+            check(f"{parent}: Equipment is the parent inverter",
+                  {x["equipment"] and site.smb_parent(x["equipment"])
+                   for x in rep_one["sheets"]}, {parent})
+
+        # Boxes from more than one inverter share a workbook, so a bare SMB1
+        # would mean several boxes: each tab is qualified instead.
+        mixed_boxes = per_inv["ICR1_INVERTER1"][:2] + per_inv["ICR2_INVERTER1"][:2]
+        req_mix = ReportDataRequest(
+            equipment_type="SMB", equipment_id=mixed_boxes[0], equipment_ids=mixed_boxes,
+            tags=["DC_POWER"], from_datetime="2026-11-13T10:00:00",
+            to_datetime="2026-11-13T12:00:00", interval="hourly",
+            agg_function="avg", page=1, page_size=10000)
+        _, _, rep_mix = w4.build_smbs(req_mix)
+        check("two inverters: a worksheet per selected box", len(rep_mix["sheets"]), 4)
+        check("and every tab is qualified",
+              [x["name"] for x in rep_mix["sheets"]],
+              ["ICR1_INV1_SMB1", "ICR1_INV1_SMB2", "ICR2_INV1_SMB1", "ICR2_INV1_SMB2"])
+        check("each sheet keeps its own parent in the metadata",
+              [site.smb_parent(x["equipment"]) for x in rep_mix["sheets"]],
+              ["ICR1_INVERTER1", "ICR1_INVERTER1", "ICR2_INVERTER1", "ICR2_INVERTER1"])
+
         sreq = ReportDataRequest(
             equipment_type="SMB", equipment_id=sheets[0][1],
             equipment_ids=[sheets[0][1], sheets[-1][1]],
@@ -681,27 +726,26 @@ def test_live():
             from_datetime="2026-11-14T00:00:00", to_datetime="2026-11-14T23:59:59",
             interval="raw", agg_function="avg")
         sdata, sfilename, sreport = w4.build_smbs(sreq)
-        check("workbook has sixty sheets", len(sreport["sheets"]), 60)
+        check("two boxes selected gives two sheets", len(sreport["sheets"]), 2)
         check("smb filename", sfilename.startswith("Meenakshi_SMB_Report_")
               and sfilename.endswith(".xlsx"), True)
-        by_sheet = {x["name"]: x for x in sreport["sheets"]}
         # 2026-11-14 holds one retransmitted poll per table: 1,440 source rows
         # must export as 1,439.
-        first = by_sheet[sheets[0][0]]
+        first = sreport["sheets"][0]
         check("selected box: duplicate removed", first["quality"]["duplicate_records"], 1)
         check("selected box: source rows", first["quality"]["source_records"], 1440)
         check("selected box: rows exported", first["records"], 1439)
-        check("unselected boxes carry no rows",
-              sum(x["records"] for x in sreport["sheets"] if not x["selected"]), 0)
-        check("two boxes selected", sum(1 for x in sreport["sheets"] if x["selected"]), 2)
 
         try:
             from openpyxl import load_workbook as _lw1
             import io as _io1
-            swb = _lw1(_io1.BytesIO(sdata), read_only=True)
-            check("workbook opens with sixty worksheets", len(swb.sheetnames), 60)
-            check("worksheet order matches the equipment order",
-                  swb.sheetnames, [n for n, _ in sheets])
+            swb = _lw1(_io1.BytesIO(sdata))
+            check("the workbook opens with those two worksheets", len(swb.sheetnames), 2)
+            # Heading on every SMB sheet too.
+            check("heading on every SMB sheet",
+                  sorted({(swb[n].cell(1, 1).value, swb[n].cell(2, 1).value)
+                          for n in swb.sheetnames}),
+                  [(site.SITE_NAME.upper(), site.SITE_LOCATION.upper())])
         except ImportError:
             skip("smb workbook read-back", "openpyxl not installed")
 

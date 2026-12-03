@@ -114,11 +114,31 @@ _SMB_PATTERN = re.compile(r"^(ICR\d+)_INVERTER(\d+)_SMB(\d+)$", re.IGNORECASE)
 
 
 def smb_sheet_name(table: str) -> str:
-    """ICR1_INVERTER1_SMB1 -> 'ICR1_INV1_SMB1'. '' when not an SMB table."""
+    """ICR1_INVERTER1_SMB1 -> 'ICR1_INV1_SMB1'. '' when not an SMB table.
+
+    The fully qualified form, used when more than one inverter's boxes share a
+    workbook and a bare SMB1 would mean four different boxes.
+    """
     m = _SMB_PATTERN.match(str(table or ""))
     if not m:
         return ""
     return f"{m.group(1).upper()}_INV{int(m.group(2))}_SMB{int(m.group(3))}"
+
+
+def smb_box_name(table: str) -> str:
+    """ICR1_INVERTER1_SMB1 -> 'SMB1'. The box on its own, without its parent."""
+    m = _SMB_PATTERN.match(str(table or ""))
+    return f"SMB{int(m.group(3))}" if m else ""
+
+
+def smb_parent(table: str) -> str:
+    """ICR1_INVERTER1_SMB1 -> 'ICR1_INVERTER1'. '' when not an SMB table.
+
+    The inverter a combiner box hangs off, read from the table's own name, so
+    nothing has to be listed or kept in step with the schema.
+    """
+    m = _SMB_PATTERN.match(str(table or ""))
+    return f"{m.group(1).upper()}_INVERTER{int(m.group(2))}" if m else ""
 
 
 # ── Energy meter (MFM) report sheet names ────────────────────────────────────
@@ -331,6 +351,15 @@ def smb_sheets(tables: List[str]) -> List[tuple]:
     Ordered by control room, then inverter, then box number - so the workbook
     reads ICR1 Inverter 1's boxes, then ICR1 Inverter 2's, and so on, and SMB10
     follows SMB9 rather than SMB1.
+
+    A tab names the box alone - SMB1, SMB2, SMB17 - when every selected box
+    hangs off ONE inverter, because the sheet's Equipment row already names that
+    inverter and repeating it on seventeen tabs says nothing. With boxes from
+    more than one inverter in the same workbook a bare SMB1 would mean several
+    different boxes, so each tab is qualified with its parent instead.
+
+    How many boxes there are is never assumed: the list is whatever the selected
+    tables are, so an inverter with 17 gives 17 sheets and one with 13 gives 13.
     """
     out = []
     for table in tables or []:
@@ -338,7 +367,9 @@ def smb_sheets(tables: List[str]) -> List[tuple]:
         if m:
             out.append((m.group(1).upper(), int(m.group(2)), int(m.group(3)), table))
     out.sort(key=lambda r: (r[0], r[1], r[2]))
-    return [(smb_sheet_name(t), t) for _, _, _, t in out]
+    one_parent = len({(icr, inv) for icr, inv, _, _ in out}) <= 1
+    namer = smb_box_name if one_parent else smb_sheet_name
+    return [(namer(t), t) for _, _, _, t in out]
 
 
 DGR_TODAY_GEN = {inv: f"{inv}_TODAY_GENERATION" for inv in INVERTERS}

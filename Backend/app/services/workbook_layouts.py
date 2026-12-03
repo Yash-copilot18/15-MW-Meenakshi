@@ -494,13 +494,21 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
     agg_label      = intervals.agg_label(req.interval, req.agg_function)
     generated_at   = datetime.now()
 
-    registry  = EQUIPMENT_REGISTRY.get("SMB") or {}
-    all_sheets = site.smb_sheets(list(registry.get("tables") or []))
-    known      = {tbl for _, tbl in all_sheets}
+    registry = EQUIPMENT_REGISTRY.get("SMB") or {}
+    known    = set(registry.get("tables") or [])
 
     asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
     selected = [e for e in asked if e in known]
     unknown  = [e for e in asked if e not in known]
+
+    # The workbook holds the boxes that were SELECTED, so an inverter with 17
+    # gives 17 worksheets and one with 13 gives 13. Nothing counts the boxes in
+    # advance: the list is whatever the selection resolved to.
+    #
+    # It used to build all sixty every time and mark the rest "not selected",
+    # which made a single inverter's report a 60-tab workbook with 43 empty
+    # sheets in it.
+    all_sheets = site.smb_sheets(selected or sorted(known, key=site._natural))
 
     if progress:
         progress(2, f"Reading {len(selected)} combiner box(es)…")
@@ -545,7 +553,7 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
     registry_tags = set(registry.get("tags") or {})
 
     for idx, (sheet_name, table) in enumerate(all_sheets):
-        is_selected = table in selected
+        is_selected = True            # the workbook holds only selected boxes
         got     = fetched.get(table) or {}
         result  = got.get("result") or {}
         quality = got.get("quality")
@@ -575,8 +583,11 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
         if quality:
             all_quality.append(quality)
 
-        meta_fields = _meta_block("SMB", table, req, interval_label,
-                                  agg_label, generated_at)
+        # The Equipment row names the PARENT INVERTER, not the box: the tab
+        # already says which box it is, and the useful context is which inverter
+        # it hangs off. Derived from the table's own name, so nothing is listed.
+        meta_fields = _meta_block("SMB", site.smb_parent(table) or table,
+                                  req, interval_label, agg_label, generated_at)
 
         message = (SMB_NO_RECORDS if is_selected else SMB_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
