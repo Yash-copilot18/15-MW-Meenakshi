@@ -44,16 +44,17 @@ export default function Sidebar() {
         sidebarCollapsed ? 'w-14' : 'w-[220px]'
       }`}
     >
-      {/* Logo — the Trinity Touch image (public/trinity-touch-logo.png). The PNG already carries
-          its OWN opaque white background, so no extra chip/background/padding is added around it
-          (that was the source of the empty gap) — it sits flush in the 52px header area, sized to
-          fill it neatly. object-contain preserves the original proportions (no stretch/crop).
-          Rendered from the shared Sidebar, so the spacing is identical on every page. */}
+      {/* Logo — the ACE RenewTech image (public/ace-renewtech-logo.png). The PNG already
+          carries its OWN opaque white background, so no extra chip/background/padding is
+          added around it — it sits flush in the 52px header area, sized to fill it neatly.
+          object-contain preserves the original proportions (no stretch/crop). Rendered from
+          the shared Sidebar, so the spacing is identical on every page. Trinity Touch now
+          sits in the top-right corner of the Header instead. */}
       <div className={`flex items-center border-b border-ge-border min-h-[52px] ${sidebarCollapsed ? 'justify-center px-2' : 'px-4'}`}>
         <img
-          src="/trinity-touch-logo.png"
-          alt="Trinity Touch"
-          className={`object-contain ${sidebarCollapsed ? 'h-8 w-10' : 'h-10 max-w-full'}`}
+          src="/ace-renewtech-logo.png"
+          alt="ACE RenewTech"
+          className={`object-contain ${sidebarCollapsed ? 'h-8 w-10' : 'h-11 max-w-full'}`}
         />
       </div>
 

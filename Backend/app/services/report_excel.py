@@ -231,27 +231,90 @@ def _apply_wide_print_layout(ws, hdr_row: int, last_row: int, last_col: int,
                   f"&R&\"Calibri,Regular\"&8Page &P of &N")
 
 
+# ── Logos ────────────────────────────────────────────────────────────────────
+# The workbook carries the same two marks as the dashboard: ACE RenewTech on the
+# left, Trinity Touch in the top-right corner. Both PNGs live beside the code so
+# an export never depends on the frontend being deployed.
+_ASSETS   = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
+ACE_LOGO     = os.path.join(_ASSETS, "ace-renewtech-logo.png")
+TRINITY_LOGO = os.path.join(_ASSETS, "trinity-touch-logo.png")
+
+# Scale = target height in pixels / the PNG's own pixel height.
+_ACE_SCALE     = 54 / 313      # 558 x 313
+_TRINITY_SCALE = 44 / 102      # 219 x 102
+
+# Rows 0-2 are the logo band, 3-4 the two heading lines, 5 a spacer, 6+ metadata.
+LOGO_ROWS  = 3
+TITLE_ROW  = LOGO_ROWS          # 3
+META_TOP   = LOGO_ROWS + 3      # 6
+
+
+def _write_logos(ws, last_col: int) -> None:
+    """Place both marks in the band above the heading.
+
+    ACE RenewTech sits at the top-left, Trinity Touch at the right-hand end of
+    the table - the same arrangement as the dashboard, where ACE is in the
+    sidebar and Trinity in the top-right corner.
+
+    A missing PNG must not cost the client their report, so a failed insert is
+    logged and the sheet is written without that mark.
+    """
+    right = max(last_col, 2)    # a narrow table would otherwise stack the two
+    for path, col, scale, offset in ((ACE_LOGO, 0, _ACE_SCALE, 2),
+                                     (TRINITY_LOGO, right, _TRINITY_SCALE, 4)):
+        if not os.path.isfile(path):
+            logger.warning("Report logo missing: %s", path)
+            continue
+        try:
+            ws.insert_image(0, col, path, {"x_scale": scale, "y_scale": scale,
+                                           "x_offset": offset, "y_offset": 4,
+                                           "object_position": 1})
+        except Exception as exc:                       # pragma: no cover
+            logger.warning("Could not place %s: %s", os.path.basename(path), exc)
+
+
 def _write_report_title(ws, fmt, last_col: int) -> None:
-    """Write the two heading lines at the top-left of the sheet.
+    """Write the logo band and the two heading lines at the top of the sheet.
 
-        A1  15 MW MEENAKSHI
-        A2  SIVAGANGAI DISTRICT, TAMIL NADU
+        rows 1-3   ACE RenewTech (left)      Trinity Touch (right)
+        A4         15 MW MEENAKSHI
+        A5         SIVAGANGAI DISTRICT, TAMIL NADU
 
-    Both are plain writes (NOT merged and NOT centered): left-aligned text simply
-    overflows the empty cells to its right, so the heading always starts at
-    column A and never drifts toward the middle whatever the report's width.
-    Every worksheet of every workbook goes through this one helper, so no sheet
-    can end up without the heading or with it written twice.
+    Both heading lines are plain writes (NOT merged and NOT centered):
+    left-aligned text simply overflows the empty cells to its right, so the
+    heading always starts at column A and never drifts toward the middle
+    whatever the report's width. Every worksheet of every workbook goes through
+    this one helper, so no sheet can end up without the heading or the logos, or
+    with either written twice.
 
     Upper-cased here rather than stored that way, so the site identity stays
     readable everywhere else it is used.
-
-    (`last_col` is accepted for a uniform call signature; left-aligned text needs
-    no span.)
     """
-    ws.write(0, 0, COMPANY_TITLE.upper(), fmt["title"])
-    ws.set_row(0, 24)
-    ws.write(1, 0, _site.SITE_LOCATION.upper(), fmt["subtitle"])
+    _write_logos(ws, last_col)
+    for r in range(LOGO_ROWS):
+        ws.set_row(r, 15)
+    ws.write(TITLE_ROW, 0, COMPANY_TITLE.upper(), fmt["title"])
+    ws.set_row(TITLE_ROW, 24)
+    ws.write(TITLE_ROW + 1, 0, _site.SITE_LOCATION.upper(), fmt["subtitle"])
+    ws.set_row(TITLE_ROW + 1, 18)
+
+
+def _write_report_header(ws, fmt, last_col: int, header: dict) -> int:
+    """Logos, heading and metadata block. Returns the row the table header goes on.
+
+    Both sheet renderers call this one helper, so their header blocks cannot
+    drift apart. The header row is derived from the metadata length rather than
+    fixed, so a longer block can never collide with it (in constant_memory mode
+    the later write would silently win and the metadata would be lost).
+    """
+    _write_report_title(ws, fmt, last_col)
+    meta = _meta_fields(header)
+    for i, (k, v) in enumerate(meta):
+        r = META_TOP + i
+        ws.write(r, 0, k, fmt["meta_lbl"])
+        ws.write(r, 1, str(v), fmt["meta"])
+        ws.set_row(r, 14)
+    return max(META_TOP + 7, META_TOP + len(meta) + 1)
 
 
 def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
@@ -295,24 +358,7 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
 
     # Rows 0-1 — the plant name and its location. Row 2 is left empty as the
     # spacer before the metadata block, so every row below keeps its place.
-    _write_report_title(ws, fmt, last_col)
-    ws.set_row(1, 18)
-
-    # Rows 3–8 — metadata as label | value pairs, left-aligned, no merged cells.
-    meta = _meta_fields(header)
-    for i, (k, v) in enumerate(meta):
-        r = 3 + i
-        ws.write(r, 0, k, fmt["meta_lbl"])
-        ws.write(r, 1, str(v), fmt["meta"])
-        ws.set_row(r, 14)
-
-    # The header row sits below the metadata block with one blank row between.
-    # It used to be fixed at row 10, which is right for the default six fields
-    # (3 + 6 + 1) but silently collided with the block for any caller that passed
-    # more: in constant_memory mode the later header write wins and the extra
-    # metadata is simply lost. Deriving it keeps the default layout identical and
-    # makes a longer block work.
-    HDR = max(10, 3 + len(meta) + 1)
+    HDR = _write_report_header(ws, fmt, last_col, header)
     for ci, col in enumerate(columns):
         ws.write(HDR, ci, label_fn(col), fmt["hdr"])
     ws.set_row(HDR, 30)
@@ -383,18 +429,7 @@ def write_report_sheet_streaming(wb, fmt, sheet_name: str, header: dict,
     # Report header block — identical rows/heights to write_report_sheet. Row 0 is the
     # ONLY title line; row 1 is an EMPTY spacer (the equipment name is not repeated here
     # — it appears only in the metadata block below).
-    _write_report_title(ws, fmt, last_col)
-    ws.set_row(1, 18)
-    meta = _meta_fields(header)
-    for i, (k, v) in enumerate(meta):
-        r = 3 + i
-        ws.write(r, 0, k, fmt["meta_lbl"])
-        ws.write(r, 1, str(v), fmt["meta"])
-        ws.set_row(r, 14)
-
-    # See write_report_sheet: derived so a longer metadata block cannot collide
-    # with the header row.
-    HDR = max(10, 3 + len(meta) + 1)
+    HDR = _write_report_header(ws, fmt, last_col, header)
     for ci, col in enumerate(columns):
         ws.write(HDR, ci, label_fn(col), fmt["hdr"])
     ws.set_row(HDR, 30)
@@ -496,16 +531,17 @@ EXCEL_MAX_ROWS = 1_048_576
 _BLANK_ROWS_BETWEEN = 3        # readability gap between sections
 _SECTION_OVERHEAD = 1 + _BLANK_ROWS_BETWEEN   # header row + gap (no title band)
 
-# Report header block occupies rows 0-9; the first section starts at row 10.
-# These rows are ALSO the print titles repeated at the top of every printed page.
-_HDR_BLOCK_LAST_ROW = 9
-_SECTION_START_ROW  = 10
+# Report header block - the logo band, the two heading lines and the metadata -
+# occupies rows 0-12; the first section starts below it. These rows are ALSO the
+# print titles repeated at the top of every printed page.
+_HDR_BLOCK_LAST_ROW = META_TOP + 6
+_SECTION_START_ROW  = META_TOP + 7
 
 
 def _section_row_cap(sections: List[Tuple[str, List[str], List[dict]]]) -> int:
     """Max data rows each section may write so the sheet stays inside Excel's limit."""
     n = max(len(sections), 1)
-    budget = EXCEL_MAX_ROWS - 12 - (_SECTION_OVERHEAD * n)  # 12 = report header block
+    budget = EXCEL_MAX_ROWS - _SECTION_START_ROW - (_SECTION_OVERHEAD * n)
     return max(budget // n, 1)
 
 
@@ -613,18 +649,10 @@ def write_sectioned_sheet(wb, fmt, sheet_name: str, header: dict,
     for ci, w in enumerate(widths):
         ws.set_column(ci, ci, w)
 
-    # Report header block — no merged cells. The company title is the ONLY title
-    # line: the per-sheet subtitle ("String Combiner — INV1 — 21 SMB sections") is
-    # deliberately not written. Row 1 is left empty rather than shifting the block
-    # up, so the metadata rows, the print-titles range and the section start row all
-    # keep their positions.
-    _write_report_title(ws, fmt, last_col)
-
-    for i, (k, v) in enumerate(_meta_fields(header)):
-        r = 3 + i
-        ws.write(r, 0, k, fmt["meta_lbl"])
-        ws.write(r, 1, str(v), fmt["meta"])
-        ws.set_row(r, 14)
+    # Report header block — no merged cells, and the same logos, heading and
+    # metadata as every other sheet. The per-sheet subtitle ("String Combiner —
+    # INV1 — 21 SMB sections") is deliberately not written.
+    _write_report_header(ws, fmt, last_col, header)
 
     # Print scale is derived from the final column widths, so it must be computed
     # after auto-fit but before the sections are written (rows_per_page warns on

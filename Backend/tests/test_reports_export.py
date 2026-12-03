@@ -23,7 +23,12 @@ try:
 except ImportError:
     pass
 
-from app.services import report_store, units            # noqa: E402
+from app.services import report_excel, report_store, units   # noqa: E402
+
+# The heading sits below the logo band; both are placed by one helper, so the
+# tests read its row numbers rather than repeating them (1-indexed for openpyxl).
+TITLE_1 = report_excel.TITLE_ROW + 1
+TITLE_2 = report_excel.TITLE_ROW + 2
 
 PASS = FAIL = SKIP = 0
 
@@ -306,17 +311,30 @@ def test_live():
                                 and ms.cell(r, c).value.strip() in gone})
                 check(f"{sheet_name}: removed fields absent", stray, [])
             # Every worksheet of every workbook carries both heading lines.
-            check("A1 is the plant name, upper-cased",
-                  mwb["ICR1_Inverter_1"].cell(1, 1).value, site.SITE_NAME.upper())
-            check("A2 is the location, upper-cased",
-                  mwb["ICR1_Inverter_1"].cell(2, 1).value, site.SITE_LOCATION.upper())
+            check("the plant name heads the sheet, upper-cased",
+                  mwb["ICR1_Inverter_1"].cell(TITLE_1, 1).value, site.SITE_NAME.upper())
+            check("the location follows it, upper-cased",
+                  mwb["ICR1_Inverter_1"].cell(TITLE_2, 1).value, site.SITE_LOCATION.upper())
             check("on EVERY sheet, not just the first",
-                  sorted({(mwb[n].cell(1, 1).value, mwb[n].cell(2, 1).value)
+                  sorted({(mwb[n].cell(TITLE_1, 1).value, mwb[n].cell(TITLE_2, 1).value)
                           for n in mwb.sheetnames}),
                   [(site.SITE_NAME.upper(), site.SITE_LOCATION.upper())])
             check("the heading is written once, not twice",
-                  [mwb["ICR1_Inverter_1"].cell(r, 1).value for r in (3, 4)][0]
+                  [mwb["ICR1_Inverter_1"].cell(r, 1).value
+                   for r in (TITLE_2 + 1, TITLE_2 + 2)][0]
                   not in (site.SITE_NAME.upper(), site.SITE_LOCATION.upper()), True)
+            # Both marks ride above the heading on every worksheet: ACE RenewTech
+            # on the left, Trinity Touch at the right-hand end. Read from the
+            # package itself - openpyxl drops images when Pillow is absent, so
+            # its _images list would say nothing about what the client receives.
+            import zipfile as _zip
+            with _zip.ZipFile(_io0.BytesIO(idata)) as _z:
+                _names = _z.namelist()
+                check("both logos embedded in the workbook",
+                      len([n for n in _names if n.startswith("xl/media/")]), 2)
+                check("a drawing per worksheet, so every sheet carries them",
+                      len([n for n in _names
+                           if n.startswith("xl/drawings/drawing")]), len(mwb.sheetnames))
         except ImportError:
             skip("metadata band", "openpyxl not installed")
 
@@ -772,7 +790,7 @@ def test_live():
                   swb.sheetnames, ["ICR1_INV1", "ICR1_INV2", "ICR2_INV1", "ICR2_INV2"])
             # Heading on every SMB sheet too.
             check("heading on every SMB sheet",
-                  sorted({(swb[n].cell(1, 1).value, swb[n].cell(2, 1).value)
+                  sorted({(swb[n].cell(TITLE_1, 1).value, swb[n].cell(TITLE_2, 1).value)
                           for n in swb.sheetnames}),
                   [(site.SITE_NAME.upper(), site.SITE_LOCATION.upper())])
         except ImportError:
