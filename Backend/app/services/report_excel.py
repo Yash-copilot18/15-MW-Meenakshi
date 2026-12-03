@@ -24,6 +24,7 @@ auto-fit columns, DD/MM/YYYY HH:MM:SS timestamps, 3-decimal numbers.
 
 import io
 import os
+import struct
 import time
 import logging
 from datetime import datetime
@@ -239,36 +240,81 @@ _ASSETS   = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file_
 ACE_LOGO     = os.path.join(_ASSETS, "ace-renewtech-logo.png")
 TRINITY_LOGO = os.path.join(_ASSETS, "trinity-touch-logo.png")
 
-# Scale = target height in pixels / the PNG's own pixel height.
-_ACE_SCALE     = 54 / 313      # 558 x 313
-_TRINITY_SCALE = 44 / 102      # 219 x 102
-
 # Rows 0-2 are the logo band, 3-4 the two heading lines, 5 a spacer, 6+ metadata.
 LOGO_ROWS  = 3
 TITLE_ROW  = LOGO_ROWS          # 3
 META_TOP   = LOGO_ROWS + 3      # 6
 
+# The band is a fixed pixel area, identical on every worksheet of every report:
+# three 15pt rows (60px) holding both marks at one height, ACE flush left and
+# Trinity flush right. Fixed rather than tied to the table, because a 2-column
+# inverter sheet and a 31-column MFM sheet must look the same - anchoring the
+# right-hand mark to the last column pushed it thousands of pixels out on the
+# wide ones.
+LOGO_BAND_PX    = 640     # width of the header area the two marks sit inside
+LOGO_HEIGHT_PX  = 48      # both marks render at this height, so they line up
+LOGO_MARGIN_PX  = 8       # breathing room at each end of the band
+_LOGO_ROW_PT    = 15      # 15pt x 3 rows = 60px of band
+_BAND_PX        = int(_LOGO_ROW_PT * 3 * 4 / 3)
 
-def _write_logos(ws, last_col: int) -> None:
+
+def _png_display_size(path: str) -> Tuple[float, float]:
+    """The size in pixels Excel will give a PNG before any scaling.
+
+    Excel works in 96 DPI pixels, so a PNG that declares a different density in
+    its pHYs chunk is shown smaller or larger than its pixel dimensions. Reading
+    that here is what keeps the two marks the same height: Trinity Touch is
+    stored at ~150 DPI, so scaling by raw pixel height alone rendered it at just
+    over half the intended size.
+    """
+    with open(path, "rb") as fh:
+        data = fh.read()
+    width, height = struct.unpack(">II", data[16:24])     # IHDR, always first
+    x_dpi = y_dpi = 96.0
+    pos = data.find(b"pHYs")
+    if pos != -1:
+        x_ppu, y_ppu, unit = struct.unpack(">IIB", data[pos + 4:pos + 13])
+        if unit == 1 and x_ppu and y_ppu:                 # pixels per metre
+            x_dpi, y_dpi = x_ppu * 0.0254, y_ppu * 0.0254
+    return width * 96.0 / (x_dpi or 96.0), height * 96.0 / (y_dpi or 96.0)
+
+
+def _write_logos(ws) -> None:
     """Place both marks in the band above the heading.
 
-    ACE RenewTech sits at the top-left, Trinity Touch at the right-hand end of
-    the table - the same arrangement as the dashboard, where ACE is in the
-    sidebar and Trinity in the top-right corner.
+    ACE RenewTech sits at the top-left and Trinity Touch at the top-right of a
+    fixed header area - the same arrangement as the dashboard, where ACE is in
+    the sidebar and Trinity in the top-right corner. Both are rendered at one
+    height and vertically centred on the same line, each scaled equally in x and
+    y so neither is stretched or cropped.
+
+    The anchor is always cell A1 with a pixel offset; XlsxWriter walks the real
+    column widths to turn that offset into a cell position, so the marks land in
+    the same place whatever the table's columns are. `object_position` 3 keeps
+    them put when a column is resized or the auto-filter hides rows.
 
     A missing PNG must not cost the client their report, so a failed insert is
     logged and the sheet is written without that mark.
     """
-    right = max(last_col, 2)    # a narrow table would otherwise stack the two
-    for path, col, scale, offset in ((ACE_LOGO, 0, _ACE_SCALE, 2),
-                                     (TRINITY_LOGO, right, _TRINITY_SCALE, 4)):
+    placed = []
+    for path in (ACE_LOGO, TRINITY_LOGO):
         if not os.path.isfile(path):
             logger.warning("Report logo missing: %s", path)
             continue
+        base_w, base_h = _png_display_size(path)
+        scale = LOGO_HEIGHT_PX / base_h          # one factor for both axes
+        placed.append((path, scale, base_w * scale))
+
+    for i, (path, scale, width) in enumerate(placed):
+        # First mark hugs the left edge of the band, the last one its right edge.
+        x = LOGO_MARGIN_PX if i == 0 else LOGO_BAND_PX - LOGO_MARGIN_PX - width
         try:
-            ws.insert_image(0, col, path, {"x_scale": scale, "y_scale": scale,
-                                           "x_offset": offset, "y_offset": 4,
-                                           "object_position": 1})
+            ws.insert_image(0, 0, path, {
+                "x_scale": scale, "y_scale": scale,
+                "x_offset": int(round(max(x, LOGO_MARGIN_PX))),
+                "y_offset": int(round((_BAND_PX - LOGO_HEIGHT_PX) / 2)),
+                "object_position": 3,
+            })
         except Exception as exc:                       # pragma: no cover
             logger.warning("Could not place %s: %s", os.path.basename(path), exc)
 
@@ -290,9 +336,9 @@ def _write_report_title(ws, fmt, last_col: int) -> None:
     Upper-cased here rather than stored that way, so the site identity stays
     readable everywhere else it is used.
     """
-    _write_logos(ws, last_col)
+    _write_logos(ws)
     for r in range(LOGO_ROWS):
-        ws.set_row(r, 15)
+        ws.set_row(r, _LOGO_ROW_PT)
     ws.write(TITLE_ROW, 0, COMPANY_TITLE.upper(), fmt["title"])
     ws.set_row(TITLE_ROW, 24)
     ws.write(TITLE_ROW + 1, 0, _site.SITE_LOCATION.upper(), fmt["subtitle"])

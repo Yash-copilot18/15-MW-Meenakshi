@@ -327,7 +327,7 @@ def test_live():
             # on the left, Trinity Touch at the right-hand end. Read from the
             # package itself - openpyxl drops images when Pillow is absent, so
             # its _images list would say nothing about what the client receives.
-            import zipfile as _zip
+            import re as _re, zipfile as _zip
             with _zip.ZipFile(_io0.BytesIO(idata)) as _z:
                 _names = _z.namelist()
                 check("both logos embedded in the workbook",
@@ -335,6 +335,37 @@ def test_live():
                 check("a drawing per worksheet, so every sheet carries them",
                       len([n for n in _names
                            if n.startswith("xl/drawings/drawing")]), len(mwb.sheetnames))
+                # An absolutely-anchored picture carries its own pixel box in the
+                # drawing, so the geometry can be read without a column-width
+                # model. Anchoring the right-hand mark to the last column once
+                # pushed it 2,300px out on a wide MFM sheet and left it close in
+                # on a narrow one; these assert one fixed band everywhere.
+                EMU, boxes = 9525, []
+                for _d in sorted(n for n in _names
+                                 if _re.match(r"xl/drawings/drawing\d+\.xml$", n)):
+                    _xml = _z.read(_d).decode()
+                    _found = [tuple(round(int(v) / EMU) for v in m)
+                              for m in _re.findall(
+                                  r'<a:off x="(-?\d+)" y="(-?\d+)"/>'
+                                  r'<a:ext cx="(\d+)" cy="(\d+)"', _xml)]
+                    boxes.append(tuple(sorted(_found)))
+                check("every worksheet places the marks identically",
+                      len(set(boxes)), 1)
+                left, right = sorted(boxes[0])
+                check("ACE on the left, Trinity to its right", left[0] < right[0], True)
+                check("both marks the same height", left[3], right[3])
+                check("both on one line - same top edge", left[1], right[1])
+                check("clear of each other", left[0] + left[2] < right[0], True)
+                check("inside the band, clear of the heading",
+                      right[1] + right[3] <= report_excel._BAND_PX, True)
+                for _name, _box in (("ACE", left), ("Trinity", right)):
+                    _native = report_excel._png_display_size(
+                        report_excel.ACE_LOGO if _name == "ACE"
+                        else report_excel.TRINITY_LOGO)
+                    # Within 2%: the box is whole pixels, the native ratio is not.
+                    check(f"{_name} keeps its aspect ratio (not stretched)",
+                          abs(_box[2] / _box[3] - _native[0] / _native[1])
+                          / (_native[0] / _native[1]) < 0.02, True)
         except ImportError:
             skip("metadata band", "openpyxl not installed")
 
