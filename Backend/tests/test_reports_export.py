@@ -655,17 +655,20 @@ def test_live():
         check("sheet names unique", len({n for n, _ in sheets}), 60)
         check("inside Excel's 31-char limit", max(len(n) for n, _ in sheets) <= 31, True)
         check("first and last sheet", [sheets[0][0], sheets[-1][0]],
-              ["ICR1_INV1_SMB1", "ICR2_INV2_SMB13"])
+              ["SMB1_ICR1_INV1", "SMB13_ICR2_INV2"])
         # 17 boxes on each ICR1 inverter, 13 on each ICR2 inverter, numbered
         # contiguously and ordered SMB9 -> SMB10 rather than SMB1 -> SMB10.
+        # Grouped by the TABLE each sheet reads, not by parsing its tab name:
+        # the tab is a label, the table is the fact.
         from collections import Counter
         import re as _re
-        per_group = Counter(n.rsplit("_SMB", 1)[0] for n, _ in sheets)
+        per_group = Counter(site.smb_parent(t) for _, t in sheets)
         check("boxes per inverter", dict(sorted(per_group.items())),
-              {"ICR1_INV1": 17, "ICR1_INV2": 17, "ICR2_INV1": 13, "ICR2_INV2": 13})
+              {"ICR1_INVERTER1": 17, "ICR1_INVERTER2": 17,
+               "ICR2_INVERTER1": 13, "ICR2_INVERTER2": 13})
         for group in sorted(per_group):
-            nums = [int(_re.search(r"SMB(\d+)$", n).group(1))
-                    for n, _ in sheets if n.startswith(group + "_SMB")]
+            nums = [int(_re.search(r"_SMB(\d+)$", t).group(1))
+                    for _, t in sheets if site.smb_parent(t) == group]
             check(f"{group} numbered contiguously in order", nums,
                   list(range(1, per_group[group] + 1)))
         # Each sheet maps to its OWN table — no box may point at another's.
@@ -711,14 +714,17 @@ def test_live():
               tabs_for("ICR1_INVERTER1_SMB1", "ICR2_INVERTER1_SMB5"), ["SMB1", "SMB5"])
         check("a number claimed by two rooms is qualified by the room",
               tabs_for("ICR1_INVERTER1_SMB1", "ICR2_INVERTER1_SMB1"),
-              ["ICR1_SMB1", "ICR2_SMB1"])
+              ["SMB1_ICR1", "SMB1_ICR2"])
         check("a number claimed by two inverters of ONE room needs the inverter",
               tabs_for("ICR1_INVERTER1_SMB1", "ICR1_INVERTER2_SMB1"),
-              ["ICR1_INV1_SMB1", "ICR1_INV2_SMB1"])
+              ["SMB1_ICR1_INV1", "SMB1_ICR1_INV2"])
         check("only the clashing number is qualified",
               sorted(tabs_for("ICR1_INVERTER1_SMB3", "ICR2_INVERTER2_SMB3",
                               "ICR1_INVERTER1_SMB9")),
-              ["ICR1_SMB3", "ICR2_SMB3", "SMB9"])
+              ["SMB3_ICR1", "SMB3_ICR2", "SMB9"])
+        # Whatever the selection, a tab begins with its own box number.
+        check("every tab begins with its box number",
+              [n for n in tabs_for(*smb_tables) if not n.startswith("SMB")], [])
         check("one inverter: every tab is the box alone",
               tabs_for(*per_inv["ICR2_INVERTER1"]),
               [f"SMB{i}" for i in range(1, 14)])
@@ -739,9 +745,9 @@ def test_live():
             agg_function="avg", page=1, page_size=10000)
         _, _, rep_mix = w4.build_smbs(req_mix)
         check("two inverters: a worksheet per selected box", len(rep_mix["sheets"]), 4)
-        check("their tabs are qualified by room",
+        check("their tabs are qualified by room, after the number",
               [x["name"] for x in rep_mix["sheets"]],
-              ["ICR1_SMB1", "ICR1_SMB2", "ICR2_SMB1", "ICR2_SMB2"])
+              ["SMB1_ICR1", "SMB2_ICR1", "SMB1_ICR2", "SMB2_ICR2"])
         check("each sheet keeps its own parent in the metadata",
               [site.smb_parent(x["equipment"]) for x in rep_mix["sheets"]],
               ["ICR1_INVERTER1", "ICR1_INVERTER1", "ICR2_INVERTER1", "ICR2_INVERTER1"])

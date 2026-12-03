@@ -360,9 +360,14 @@ def smb_sheets(tables: List[str]) -> List[tuple]:
     selected group, because Excel cannot hold two sheets of one name, and then
     by as little as separates them:
 
-      · the control room first  - ICR1_SMB1, ICR2_SMB1
-      · the inverter, when one room contributes the clash - ICR1_INV1_SMB1,
-        ICR1_INV2_SMB1, since both of ICR1's inverters have an SMB1
+      · the control room first  - SMB1_ICR1, SMB1_ICR2
+      · the inverter, when one room contributes the clash - SMB1_ICR1_INV1,
+        SMB1_ICR1_INV2, since both of ICR1's inverters have an SMB1
+
+    The qualifier is a SUFFIX so every tab still begins with its box number,
+    which is what the tab strip is read for. Selecting all sixty boxes means
+    four different boxes are numbered SMB1, and one tab name cannot serve four
+    sheets, so every tab is qualified there - but it still reads SMB1_… first.
 
     So selecting SMB1 of ICR1_INVERTER1 and SMB5 of ICR2_INVERTER1 still gives
     plain SMB1 and SMB5: the numbers do not clash, so nothing needs qualifying.
@@ -370,7 +375,7 @@ def smb_sheets(tables: List[str]) -> List[tuple]:
     How many boxes there are is never assumed: the list is whatever the selected
     tables are, so an inverter with 17 gives 17 sheets and one with 13 gives 13.
 
-    The longest name this can produce is ICR1_INV1_SMB17, 15 characters, well
+    The longest name this can produce is SMB17_ICR1_INV1, 15 characters, well
     inside Excel's limit of 31.
     """
     out = []
@@ -393,9 +398,9 @@ def smb_sheets(tables: List[str]) -> List[tuple]:
         if len(parents_per_box[box]) == 1:
             name = f"SMB{box}"                      # nothing else claims it
         elif len(rooms_per_box[box]) == len(parents_per_box[box]):
-            name = f"{icr}_SMB{box}"                # one per room: the room is enough
+            name = f"SMB{box}_{icr}"                # one per room: the room is enough
         else:
-            name = f"{icr}_INV{inv}_SMB{box}"       # two inverters of one room
+            name = f"SMB{box}_{icr}_INV{inv}"       # two inverters of one room
         named.append((name, table))
     return named
 
