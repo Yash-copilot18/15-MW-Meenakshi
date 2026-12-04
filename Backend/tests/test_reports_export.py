@@ -281,20 +281,22 @@ def test_live():
             from_datetime="2026-11-14T00:00:00", to_datetime="2026-11-14T23:59:59",
             interval="raw", agg_function="avg")
         ibuilt = w4.build_inverters(ireq)
-        check("one room selected gives one workbook", len(ibuilt), 1)
+        check("ONE inverter workbook, whatever was selected", len(ibuilt), 1)
         idata, ifilename, ireport = ibuilt[0]
         isheets = {s["name"]: s for s in ireport["sheets"]}
+        # All FOUR worksheets, in plant order, even though one inverter was
+        # selected: a missing tab reads as an inverter that does not exist.
         check("inverter workbook sheet order", [s["name"] for s in ireport["sheets"]],
-              ["ICR1 INV1", "ICR1 INV2"])
-        check("inverter filename names the room",
-              ifilename.startswith("Meenakshi_Inverter_ICR1_Report_")
+              ["ICR1 INV1", "ICR1 INV2", "ICR2 INV1", "ICR2 INV2"])
+        check("inverter filename", ifilename.startswith("Meenakshi_Inverter_Report_")
               and ifilename.endswith(".xlsx"), True)
-        check("the other room is reported, not written", ireport["skipped_rooms"], ["ICR2"])
-        check("no ICR2 table is in this workbook",
-              [x["equipment"] for x in ireport["sheets"]
-               if not x["equipment"].startswith("ICR1")], [])
+        check("each sheet reads its own inverter",
+              [(x["name"], x["equipment"]) for x in ireport["sheets"]],
+              list(site.INVERTER_SHEETS))
         check("selected inverter has rows", isheets["ICR1 INV1"]["records"] > 0, True)
-        check("its unselected room-mate is empty", isheets["ICR1 INV2"]["records"], 0)
+        check("the three unselected ones are empty",
+              [isheets[n]["records"] for n in
+               ("ICR1 INV2", "ICR2 INV1", "ICR2 INV2")], [0, 0, 0])
 
         # Both rooms selected: TWO workbooks, two sheets each, neither holding
         # the other room's tables.
@@ -304,18 +306,14 @@ def test_live():
             from_datetime="2026-11-13T00:00:00", to_datetime="2026-11-13T02:00:00",
             interval="hourly", agg_function="avg")
         abuilt = w4.build_inverters(allreq)
-        check("two rooms give two workbooks", len(abuilt), 2)
-        check("each filename names its room",
-              [f.split("_Report_")[0] for _, f, _ in abuilt],
-              ["Meenakshi_Inverter_ICR1", "Meenakshi_Inverter_ICR2"])
-        check("two sheets in each, named for the inverter alone",
-              [[x["name"] for x in r["sheets"]] for _, _, r in abuilt],
-              [["ICR1 INV1", "ICR1 INV2"], ["ICR2 INV1", "ICR2 INV2"]])
-        check("no workbook holds the other room's tables",
-              [(r["room"], x["equipment"]) for _, _, r in abuilt for x in r["sheets"]
-               if site.INVERTER_ROOM_OF.get(x["equipment"]) != r["room"]], [])
-        check("every inverter filled", [x["records"] for _, _, r in abuilt
-                                        for x in r["sheets"]], [2, 2, 2, 2])
+        check("the whole plant is still ONE workbook", len(abuilt), 1)
+        check("with all four worksheets in order",
+              [x["name"] for x in abuilt[0][2]["sheets"]], ["ICR1 INV1", "ICR1 INV2", "ICR2 INV1", "ICR2 INV2"])
+        check("each tab reads only its own inverter",
+              [(x["name"], x["equipment"]) for x in abuilt[0][2]["sheets"]],
+              list(site.INVERTER_SHEETS))
+        check("every inverter filled",
+              [x["records"] for x in abuilt[0][2]["sheets"]], [2, 2, 2, 2])
 
         # 2026-11-14 holds one retransmitted poll per table. The sheet must carry
         # 1,439 of the 1,440 source rows — the duplicate counted once.
@@ -412,7 +410,7 @@ def test_live():
                   f"ICR1 INV1 {_word} REPORT")
             check("and differs per sheet",
                   [mwb[n].cell(TITLE_ROW, 1).value for n in mwb.sheetnames],
-                  [f"ICR1 INV1 {_word} REPORT", f"ICR1 INV2 {_word} REPORT"])
+                  [f"{n} {_word} REPORT" for n, _ in site.INVERTER_SHEETS])
             check("Hourly reads HOUR, never HOURLY",
                   report_excel.interval_word("Hourly"), "HOUR")
             check("the minute intervals keep their number",
@@ -1033,8 +1031,8 @@ def test_live():
             from openpyxl import load_workbook as _lw
             import io as _io2
             iwb = _lw(_io2.BytesIO(idata), read_only=True)
-            check("the ICR1 workbook opens with its two sheets", iwb.sheetnames,
-                  ["ICR1 INV1", "ICR1 INV2"])
+            check("the workbook opens with all four sheets, in order",
+                  iwb.sheetnames, ["ICR1 INV1", "ICR1 INV2", "ICR2 INV1", "ICR2 INV2"])
         except ImportError:
             skip("inverter workbook read-back", "openpyxl not installed")
 

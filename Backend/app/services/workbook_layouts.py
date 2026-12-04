@@ -545,32 +545,17 @@ INVERTER_NO_RECORDS   = ("No data available — {sheet} returned no records for 
 
 
 def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
-    """The inverter workbooks. Returns [(bytes, filename, report)].
+    """The inverter workbook. Returns [(bytes, filename, report)] - one file.
 
-    ONE WORKBOOK PER CONTROL ROOM, so a worksheet tab is named for the inverter
-    alone - Inverter_1, Inverter_2 - without ICR1's and ICR2's sheets colliding,
-    and neither file can hold the other room's data. A room with none of its
-    inverters selected is not written at all; it is listed in `skipped_rooms`.
+    ONE workbook with all FOUR worksheets, in plant order: ICR1 INV1, ICR1
+    INV2, ICR2 INV1, ICR2 INV2. The room is in each tab's own name, so the four
+    never collide and a reader has the whole plant in one file.
+
+    Every inverter gets a worksheet whether or not it was selected: one with no
+    rows still carries its header and says so, because a silently missing tab
+    reads as an inverter that does not exist.
     """
-    asked = {e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()}
-    rooms = [room for room, pairs in site.INVERTER_ROOMS
-             if any(tbl in asked for _, tbl in pairs)]
-    skipped = [room for room, _ in site.INVERTER_ROOMS if room not in rooms]
-    if not rooms:
-        # Nothing recognisable was selected. One workbook still goes out, so the
-        # reader sees which identifiers were rejected rather than no file at all.
-        return [_build_inverter_workbook(req, None, [], progress=progress)]
-
-    # One stamp for the whole export, so both files say when the export ran.
-    stamp = generated_line()
-    out, n = [], len(rooms)
-    for i, room in enumerate(rooms):
-        def step(pct: int, msg: str, i=i, room=room) -> None:
-            if progress:
-                progress(int((i + pct / 100) / n * 100), f"{room}: {msg}")
-        out.append(_build_inverter_workbook(
-            req, room, skipped, generated_stamp=stamp, progress=step))
-    return out
+    return [_build_inverter_workbook(req, None, [], progress=progress)]
 
 
 def _build_inverter_workbook(req, room: Optional[str], skipped_rooms,
@@ -588,11 +573,11 @@ def _build_inverter_workbook(req, room: Optional[str], skipped_rooms,
     agg_label      = intervals.agg_label(req.interval, req.agg_function)
     generated_at   = datetime.now()
 
-    # This room's inverters, under their own short names. With no room (nothing
-    # recognisable selected) every inverter is listed, so the rejected
-    # identifiers are reported against the full set.
+    # Every inverter of the plant, in plant order, under the tab names the
+    # client uses. `room` narrows this to one control room; nothing does now,
+    # but the argument stays so a per-room workbook is one call away.
     sheets   = (dict(site.INVERTER_ROOMS).get(room) if room
-                else [(n.partition("_")[2] or n, t) for n, t in site.INVERTER_SHEETS])
+                else list(site.INVERTER_SHEETS))
     known    = {tbl for _, tbl in site.INVERTER_SHEETS}
     # Only the identifiers the user actually chose, and only ones that are real
     # inverter tables — an unknown identifier is reported, never silently mapped
@@ -721,8 +706,8 @@ def _build_inverter_workbook(req, room: Optional[str], skipped_rooms,
 
     report["quality"] = data_quality.combine(all_quality) if all_quality else None
     report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
-    # A per-room export writes both files in the same second, so the room goes
-    # in the name - and it tells the reader which ICR the workbook holds.
+    # The room appears in the name only for a single-room workbook, which the
+    # plant-wide export never asks for.
     room_part = f"_{_safe_name(room)}" if room else ""
     filename = (f"Meenakshi_Inverter{room_part}_Report_"
                 f"{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx")
