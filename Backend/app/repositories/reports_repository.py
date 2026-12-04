@@ -350,7 +350,12 @@ class ReportsRepository:
         # multiple equipment whose schemas differ (e.g. per-device _ID suffixes) —
         # we skip the missing ones and still return every available column rather
         # than failing the whole report.
-        valid_tags   = [t for t in tags if _safe_name(t) and t in valid_cols]
+        from app import site
+        # An excluded column is dropped here too, not only from the tag list: a
+        # report saved or scheduled before the exclusion still names it, and
+        # that must not put the column back into the output.
+        valid_tags   = [t for t in tags
+                        if _safe_name(t) and t in valid_cols and not site.is_excluded(t)]
         skipped_tags = [t for t in tags if t not in valid_tags]
 
         warning = (

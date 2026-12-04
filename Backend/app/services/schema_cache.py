@@ -96,10 +96,18 @@ def get_columns(db: Session, table: str) -> Dict[str, str]:
 
 
 def get_data_columns(db: Session, table: str) -> Dict[str, str]:
-    """Columns excluding system/non-data columns (TimeCol is kept out too)."""
+    """The selectable measurement columns of a table, in SQL order.
+
+    Drops the system/metadata columns (TimeCol included) and the plant's
+    excluded ones - the spare channels, which are wiring the panel builder left
+    free and carry no measurement. This is the single place the whole
+    application learns what a table measures, so excluding a column here keeps
+    it out of the tag list, the preview, the CSV and every worksheet at once.
+    """
+    from app import site                      # local: site imports config, not us
     return {
         c: t for c, t in get_columns(db, table).items()
-        if c not in SYSTEM_COLUMNS and c != "TimeCol"
+        if c not in SYSTEM_COLUMNS and c != "TimeCol" and not site.is_excluded(c)
     }
 
 

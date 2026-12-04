@@ -754,6 +754,44 @@ def test_live():
         except ImportError:
             skip("idt workbook read-back", "openpyxl not installed")
 
+        # ── The spare channels are never reported ────────────────────────────
+        # SPARE / SPARE1…4 are wiring the panel builder left free. They stay in
+        # the database and are simply never offered, queried or printed.
+        spare_tables = [r[0] for r in db.execute(_text(
+            "SELECT DISTINCT TABLE_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE COLUMN_NAME LIKE 'SPARE%'")).fetchall()]
+        check("the database still has its spare columns", len(spare_tables) > 0, True)
+        check("no spare column is a selectable measurement",
+              sorted({c for t in spare_tables
+                      for c in schema_cache.get_data_columns(db, t)
+                      if c.upper().startswith("SPARE")}), [])
+        check("but the raw schema still shows them",
+              any(c.upper().startswith("SPARE")
+                  for c in schema_cache.get_columns(db, spare_tables[0])), True)
+        check("the registry offers no spare tag",
+              sorted({t for cfg in EQUIPMENT_REGISTRY.values()
+                      for t in (cfg.get("tags") or {})
+                      if t.upper().startswith("SPARE")}), [])
+        # Only SPARE goes: its neighbours in the SMB table stay.
+        _smb_cols = schema_cache.get_data_columns(db, "ICR1_INVERTER1_SMB1")
+        check("the combiner box keeps its real channels",
+              [c for c in ("STRING_CURRENT18", "STRING_TOTAL_CURRENT",
+                           "DC_VOLTAGE", "DC_POWER") if c not in _smb_cols], [])
+        check("and only SPARE was dropped from it",
+              sorted(set(schema_cache.get_columns(db, "ICR1_INVERTER1_SMB1"))
+                     - set(_smb_cols) - {"TimeCol", "MSecCol", "LocalCol",
+                                         "UserCol", "ReasonCol"}), ["SPARE"])
+        # A saved report that still names SPARE must not put it back.
+        _asked = ReportsRepository.get_report_data(
+            db=db, equipment_type="SMB", equipment_id="ICR1_INVERTER1_SMB1",
+            tags=["SPARE", "DC_POWER"], from_datetime="2026-11-13T00:00:00",
+            to_datetime="2026-11-13T02:00:00", interval="hourly",
+            agg_function="avg", page=1, page_size=100)
+        check("a request naming SPARE does not bring it back",
+              [c for c in _asked["columns"] if c.upper().startswith("SPARE")], [])
+        check("and the tag asked for alongside it still works",
+              "DC_POWER" in _asked["columns"], True)
+
         # ── Intervals ─────────────────────────────────────────────────────────
         from app.services import intervals as iv
         from app.repositories.reports_repository import ReportsRepository

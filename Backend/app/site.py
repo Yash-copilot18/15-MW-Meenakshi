@@ -509,6 +509,23 @@ _LABEL_FIXES = {
 
 _META = {"TimeCol", "MSecCol", "LocalCol", "UserCol", "ReasonCol", "UniID", "TraID"}
 
+# ── Columns the plant records but nobody reports on ──────────────────────────
+# Spare channels: wiring the panel builder left free. They exist on 60 combiner
+# boxes (SPARE) and on the annunciators (SPARE, SPARE1 … SPARE4), they hold no
+# measurement anybody reads, and the client does not want them offered as tags
+# or printed as columns. Checked against ACE15MW on 2026-12-04: these are the
+# only SPARE-family columns in the database, and no inverter, energy meter or
+# transformer table has one.
+#
+# This is a REPORTING exclusion. The columns stay in the database untouched;
+# they are simply never offered, never queried and never printed.
+EXCLUDED_COLUMNS = frozenset({"SPARE", "SPARE1", "SPARE2", "SPARE3", "SPARE4"})
+
+
+def is_excluded(column: str) -> bool:
+    """True for a column that must never reach a tag list, a query or a sheet."""
+    return str(column or "").strip().upper() in EXCLUDED_COLUMNS
+
 
 def unit_for(tag: str) -> str:
     """The unit a tag is measured in.
@@ -583,7 +600,7 @@ def build_registry(schema: Dict[str, Dict[str, str]]) -> Dict[str, dict]:
         entry = out.setdefault(g, {"tables": [], "time_col": "TimeCol", "tags": {}})
         entry["tables"].append(table)
         for c in cols:
-            if c in _META or c in entry["tags"]:
+            if c in _META or is_excluded(c) or c in entry["tags"]:
                 continue
             entry["tags"][c] = {"unit": unit_for(c), "label": label_for(c)}
     for entry in out.values():
