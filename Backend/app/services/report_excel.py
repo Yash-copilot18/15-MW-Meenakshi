@@ -146,6 +146,11 @@ def make_formats(wb) -> Dict:
                               "text_wrap": True, **base}),
         "foot": wb.add_format({"font_name": "Calibri", "font_size": 8, "font_color": BLACK,
                                "align": "left", "valign": "vcenter"}),
+        # A note under the table - the export's own generation time. Bold and
+        # at the data's size so it reads as a caption, not as a row.
+        "under_table": wb.add_format({"font_name": "Calibri", "font_size": 10, "bold": True,
+                                      "font_color": BLACK, "align": "left",
+                                      "valign": "vcenter"}),
         "nodata": wb.add_format({"font_name": "Calibri", "bold": True, "font_color": BLACK,
                                  "bg_color": WHITE, "align": "left", "valign": "vcenter", **base}),
         # Data rows alternate white / #FAFAFA; numbers right, text left.
@@ -528,7 +533,8 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
                        columns: List[str], rows: List[dict],
                        label_fn: Callable[[str], str],
                        wide_print_layout: bool = False,
-                       nodata_message: str = "No Data Available") -> None:
+                       nodata_message: str = "No Data Available",
+                       under_table: str = "") -> None:
     """
     Render one worksheet. Empty rows → 'No Data Available' (never skipped).
 
@@ -539,6 +545,11 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
     useful - the four-sheet workbook distinguishes "this type held no records in
     the range" from "this type was not part of the report". It defaults to the
     long-standing wording, so existing callers are unchanged.
+
+    `under_table` is a single line written below the table, with one blank row
+    between it and the last measurement, and outside the auto-filter range so a
+    filter or a copy of the table never picks it up. Empty by default, so a
+    caller that does not ask for one gets nothing under its data.
     """
     ws = wb.add_worksheet(sheet_name)
     n = max(len(columns), 1)
@@ -572,6 +583,8 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
 
     if not rows:
         ws.write(HDR + 1, 0, nodata_message, fmt["nodata"])
+        if under_table:
+            ws.write(HDR + 3, 0, under_table, fmt["under_table"])
         if wide_print_layout:
             _apply_wide_print_layout(ws, HDR, HDR + 1, last_col, sheet_name)
         return
@@ -594,6 +607,10 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
         r += 1
 
     ws.autofilter(HDR, 0, r - 1, last_col)
+
+    # One blank row, then the note - below the filtered range, never inside it.
+    if under_table:
+        ws.write(r + 1, 0, under_table, fmt["under_table"])
 
     if wide_print_layout:
         _apply_wide_print_layout(ws, HDR, r, last_col, sheet_name)

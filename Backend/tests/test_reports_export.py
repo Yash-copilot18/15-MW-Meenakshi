@@ -874,13 +874,38 @@ def test_live():
             check("heading on every SMB sheet",
                   sorted({tuple(plant_line(swb[n])) for n in swb.sheetnames}),
                   [(PLANT_LINE,)])
-            # Every row on the sheet belongs to that one box.
+            # The table starts at Timestamp and carries no Equipment column -
+            # the worksheet IS one box, so its name on every row said nothing.
             _ws = swb["SMB1"]
             _h = int(_ws.freeze_panes[1:]) - 1
-            _ei = [c.value for c in _ws[_h]].index("Equipment")
-            check("only that box's records are on it",
-                  {r[_ei] for r in _ws.iter_rows(min_row=_h + 1, values_only=True)},
-                  {sheets[0][1]})
+            _head = [c.value for c in _ws[_h] if c.value]
+            check("Timestamp is the first measurement column",
+                  _head[0], "Timestamp (DD/MM/YYYY HH:MM:SS)")
+            check("no Equipment column in the table", "Equipment" in _head, False)
+            # Three metadata fields now: the inverter is named there instead.
+            _meta = [(_ws.cell(r, 1).value, _ws.cell(r, 2).value)
+                     for r in range(report_excel.DATE_ROW + 2, _h)
+                     if _ws.cell(r, 1).value]
+            check("metadata names its inverter",
+                  _meta, [("Equipment Group", "SMB"),
+                          ("Equipment", site.smb_parent(sheets[0][1])),
+                          ("Aggregation",
+                           intervals.agg_label(sreq.interval, sreq.agg_function).upper())])
+            # The generation stamp sits under the data, one blank row below it,
+            # and nowhere else on the sheet.
+            _rows = [r for r in _ws.iter_rows(min_row=_h + 1, values_only=True)
+                     if any(v not in (None, "") for v in r)
+                     and not str(r[0] or "").startswith("Generated Date & Time:")]
+            _stamps = [(c.row, c.value) for col in _ws.iter_cols() for c in col
+                       if isinstance(c.value, str)
+                       and c.value.startswith("Generated Date & Time:")]
+            check("one generation stamp per sheet", len(_stamps), 1)
+            check("below the last measurement row, after a blank one",
+                  _stamps[0][0], _h + len(_rows) + 2)
+            check("in IST, DD/MM/YYYY HH:MM:SS",
+                  bool(_re.fullmatch(r"Generated Date & Time: "
+                                     r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}",
+                                     _stamps[0][1])), True)
         except ImportError:
             skip("smb workbook read-back", "openpyxl not installed")
 

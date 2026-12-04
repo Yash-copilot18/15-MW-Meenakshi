@@ -35,7 +35,7 @@ import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, List, Optional, Sequence
 
 import xlsxwriter
@@ -97,6 +97,18 @@ def _header(subtitle: str, report_type: str, meta_fields, req, interval_label: s
         "from_dt": req.from_datetime,
         "to_dt": req.to_datetime,
     }
+
+
+# The plant runs on Indian Standard Time and the client reads these reports
+# there, so the generation stamp is IST whatever the server's own clock is set
+# to - a fixed +05:30 offset, since India keeps no daylight saving.
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def generated_line(when: Optional[datetime] = None) -> str:
+    """"Generated Date & Time: 04/12/2026 10:30:45" - the export's own IST time."""
+    moment = (when or datetime.now(timezone.utc)).astimezone(IST)
+    return f"Generated Date & Time: {moment.strftime('%d/%m/%Y %H:%M:%S')}"
 
 
 def _fmt_dt(dt) -> str:
@@ -351,6 +363,8 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
     agg_label      = intervals.agg_label(req.interval, req.agg_function)
     generated_at   = datetime.now()
     stamp          = generated_at.strftime("%Y-%m-%d_%H-%M-%S")
+    # One stamp for the whole export, so all sixty sheets agree on when it ran.
+    generated_stamp = generated_line()
 
     registry = EQUIPMENT_REGISTRY.get("SMB") or {}
     known    = set(registry.get("tables") or [])
@@ -399,6 +413,7 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
         used: set = set()
         report = {
             "layout": "smb", "group": group_name, "inverter": inverter,
+            "generated_line": generated_stamp,
             "sheets": [], "errors": [], "truncated": [],
             "unknown_equipment": unknown, "skipped_groups": skipped,
             "generated_at": generated_at.isoformat(timespec="seconds"),
@@ -422,17 +437,20 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
             if got.get("quality"):
                 qualities.append(got["quality"])
 
-            columns = ["timestamp", "_equipment"]
+            # Timestamp first, then the measurements. No Equipment column: a
+            # worksheet IS one box, so repeating its name on all 1,440 rows said
+            # nothing the tab and the metadata do not already say.
+            columns = ["timestamp"]
             for col in result.get("columns", []):
                 if col != "timestamp" and col not in columns:
                     columns.append(col)
-            if len(columns) == 2:
+            if len(columns) == 1:
                 columns += [t for t in (req.tags or []) if t in registry_tags]
 
-            # Only this box's rows, each still naming the table it came from.
-            # NULL stays NULL - a missing reading must not become 0.
+            # Only this box's rows. NULL stays NULL - a missing reading must not
+            # become 0.
             source = result.get("rows", [])
-            rows = [{"_equipment": table, **row} for row in source[:SMB_SHEET_ROW_BUDGET]]
+            rows = list(source[:SMB_SHEET_ROW_BUDGET])
             truncated = len(source) > SMB_SHEET_ROW_BUDGET
             if truncated:
                 report["truncated"].append(sheet_name)
@@ -440,13 +458,18 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
             report_excel.write_report_sheet(
                 wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
                 _header(f"{table} — Combiner Box Data Report", "SMB",
-                        _meta_block("SMB", table, req, interval_label,
-                                    agg_label, generated_at),
+                        # Three fields here, not the usual two: the inverter the
+                        # box hangs off is named nowhere else on the sheet now
+                        # that the Equipment column is gone.
+                        [("Equipment Group", "SMB"),
+                         ("Equipment",       inverter),
+                         ("Aggregation",     agg_label)],
                         req, interval_label),
                 columns, rows, units.header_of,
                 nodata_message=SMB_NO_RECORDS.format(
                     sheet=table, frm=_fmt_dt(req.from_datetime),
                     to=_fmt_dt(req.to_datetime)),
+                under_table=generated_stamp,
             )
             report["sheets"].append({
                 "name": sheet_name, "equipment": table, "selected": True,
@@ -482,6 +505,7 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
                     req, interval_label),
             ["timestamp"], [], units.header_of,
             nodata_message=SMB_NOT_SELECTED.format(sheet="SMB"),
+            under_table=generated_stamp,
         )
         wb.close()
         built.append((buf.getvalue(), f"Meenakshi_SMB_Report_{stamp}.xlsx", {
