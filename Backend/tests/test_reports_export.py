@@ -12,6 +12,7 @@ still useful without a database.
 """
 
 import os
+import re
 import sys
 import tempfile
 
@@ -126,7 +127,7 @@ def test_store():
         try:
             check("root honours REPORT_STORAGE_DIR", report_store.root(), os.path.abspath(tmp))
 
-            name = report_store.build_name("Meenakshi_Report", "xlsx")
+            name = report_store.build_name("IDT_Report", "xlsx")
             check("name ends .xlsx", name.endswith(".xlsx"), True)
             check("name carries a second-resolution stamp", len(name.split("_")), 4)
 
@@ -227,7 +228,7 @@ def test_live():
         data, filename, report = w4.build(req, include_all_types=False)
         names = [s["name"] for s in report["sheets"]]
         check("sheet order", names, ["Inverter", "SMB", "MFM", "IDT"])
-        check("filename shape", filename.startswith("Meenakshi_Report_") and filename.endswith(".xlsx"), True)
+        check("filename shape", filename.startswith("All_Equipment_Report_") and filename.endswith(".xlsx"), True)
         by = {s["name"]: s for s in report["sheets"]}
         check("selected type carries rows", by["IDT"]["records"] > 0, True)
         check("other three are empty", [by[n]["records"] for n in ("Inverter", "SMB", "MFM")], [0, 0, 0])
@@ -288,7 +289,7 @@ def test_live():
         # selected: a missing tab reads as an inverter that does not exist.
         check("inverter workbook sheet order", [s["name"] for s in ireport["sheets"]],
               ["ICR1 INV1", "ICR1 INV2", "ICR2 INV1", "ICR2 INV2"])
-        check("inverter filename", ifilename.startswith("Meenakshi_Inverter_Report_")
+        check("inverter filename", ifilename.startswith("Inverter_Report_")
               and ifilename.endswith(".xlsx"), True)
         check("each sheet reads its own inverter",
               [(x["name"], x["equipment"]) for x in ireport["sheets"]],
@@ -572,7 +573,7 @@ def test_live():
         check("two rooms give two workbooks", len(mbuilt), 2)
         check("each filename names its room",
               [f.split("_Report_")[0] for _, f, _ in mbuilt],
-              ["Meenakshi_MFM_ICR1", "Meenakshi_MFM_ICR2"])
+              ["MFM_ICR1", "MFM_ICR2"])
         check("thirteen sheets then five", [len(r["sheets"]) for _, _, r in mbuilt], [13, 5])
         check("every sheet reads a table of its own room",
               [(r["rooms"][0], x["equipment"]) for _, _, r in mbuilt
@@ -649,7 +650,7 @@ def test_live():
             agg_function="avg", page=1, page_size=10000)
         [(bdata, bfilename, breport)] = w4.build_bays(breq)
         check("mfm filename names the room",
-              bfilename.startswith("Meenakshi_MFM_ICR1_Report_")
+              bfilename.startswith("MFM_ICR1_Report_")
               and bfilename.endswith(".xlsx"), True)
         check("thirteen worksheets for ICR1", len(breport["sheets"]), 13)
         check("MFM only — no category sheet",
@@ -703,7 +704,7 @@ def test_live():
             to_datetime="2026-11-13T12:00:00", interval="hourly",
             agg_function="avg", page=1, page_size=10000)
         [(idt_data, ifilename2, ireport2)] = w4.build_bays(ireq2)
-        check("idt filename", ifilename2.startswith("Meenakshi_IDT_Report_"), True)
+        check("idt filename", ifilename2.startswith("IDT_Report_"), True)
         check("two worksheets, one per transformer", len(ireport2["sheets"]), 2)
         check("IDT only — no other category sheet",
               {"Inverter", "SMB", "MFM"} & {x["name"] for x in ireport2["sheets"]}, set())
@@ -963,8 +964,8 @@ def test_live():
         check("one workbook per inverter", len(books), 4)
         check("named for the inverter group they carry",
               [n.split("_SMB_Report_")[0] for _, n, _ in books],
-              ["Meenakshi_ICR1_INV1", "Meenakshi_ICR1_INV2",
-               "Meenakshi_ICR2_INV1", "Meenakshi_ICR2_INV2"])
+              ["ICR1_INV1", "ICR1_INV2",
+               "ICR2_INV1", "ICR2_INV2"])
         check("17 / 17 / 13 / 13 worksheets",
               [len(r["sheets"]) for _, _, r in books], [17, 17, 13, 13])
         check("sixty combiner boxes across the four",
@@ -1008,7 +1009,7 @@ def test_live():
         check("two boxes on two inverters give two workbooks", len(sbooks), 2)
         sdata, sfilename, sreport = sbooks[0]
         check("smb filename names its inverter",
-              sfilename.startswith("Meenakshi_ICR1_INV1_SMB_Report_")
+              sfilename.startswith("ICR1_INV1_SMB_Report_")
               and sfilename.endswith(".xlsx"), True)
         # 2026-11-14 holds one retransmitted poll per table, so each of the two
         # selected boxes contributes 1,440 source rows and exports 1,439.
@@ -1073,6 +1074,29 @@ def test_live():
                   iwb.sheetnames, ["ICR1 INV1", "ICR1 INV2", "ICR2 INV1", "ICR2 INV2"])
         except ImportError:
             skip("inverter workbook read-back", "openpyxl not installed")
+
+        # ── The plant name is not a filename prefix ──────────────────────────
+        # The client files these by equipment, not by plant: every report they
+        # hold is from this plant, so "Meenakshi_" on the front of each name
+        # only pushes the part they read off the edge of the column. It stays
+        # in the heading INSIDE the workbook and on the storage folder.
+        from app.routers import reports_v2
+        all_names = ([filename, ifilename, ifilename2]
+                     + [n for _, n, _ in abuilt]
+                     + [n for _, n, _ in sbooks]
+                     + [n for _, n, _ in mbuilt]
+                     + [report_store.build_name(
+                           f"{reports_v2._safe_part('ICR1_INVERTER1')}_Report", "csv")])
+        check("no generated filename carries the plant name, in any case",
+              [n for n in all_names if "meenakshi" in n.lower()], [])
+        stamped = re.compile(r"^(.+)_Report_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.(xlsx|csv)$")
+        shapes  = [stamped.match(n) for n in all_names]
+        check("every name is <what it holds>_Report_<stamp>.<ext>",
+              [n for n, m in zip(all_names, shapes) if not m], [])
+        check("and the part that says what it holds survived",
+              sorted({m.group(1) for m in shapes if m}),
+              ["All_Equipment", "ICR1_INV1_SMB", "ICR1_INVERTER1",
+               "ICR2_INV2_SMB", "IDT", "Inverter", "MFM_ICR1", "MFM_ICR2"])
 
         # Read it back: four worksheets, a frozen header, a filter, NULL as an em dash.
         try:

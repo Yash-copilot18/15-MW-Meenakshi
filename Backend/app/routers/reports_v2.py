@@ -494,7 +494,7 @@ def export_csv(req: ReportDataRequest,
     saved_path, saved_name, store_error = "", "", ""
     try:
         stored = report_store.build_name(
-            f"Meenakshi_{_safe_part(display_equipment_id(req.equipment_type, req.equipment_id))}_Report",
+            f"{_safe_part(display_equipment_id(req.equipment_type, req.equipment_id))}_Report",
             "csv")
         saved_path = report_store.save(report_store.KIND_CSV, stored, csv_bytes)
         saved_name = os.path.basename(saved_path)

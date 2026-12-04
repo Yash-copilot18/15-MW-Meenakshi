@@ -299,7 +299,7 @@ def build(req, include_all_types: bool = False,
 
     report["quality"] = data_quality.combine(all_quality) if all_quality else None
     report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
-    filename = f"Meenakshi_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+    filename = f"All_Equipment_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
 
     logger.info(
         "Four-sheet workbook | %s | sheets=%s | rows=%s | %d bytes | %.0f ms",
@@ -317,10 +317,10 @@ def build(req, include_all_types: bool = False,
 #
 # Four workbooks, not one:
 #
-#     Meenakshi_ICR1_INV1_SMB_Report_<stamp>.xlsx   SMB1 … SMB17
-#     Meenakshi_ICR1_INV2_SMB_Report_<stamp>.xlsx   SMB1 … SMB17
-#     Meenakshi_ICR2_INV1_SMB_Report_<stamp>.xlsx   SMB1 … SMB13
-#     Meenakshi_ICR2_INV2_SMB_Report_<stamp>.xlsx   SMB1 … SMB13
+#     ICR1_INV1_SMB_Report_<stamp>.xlsx   SMB1 … SMB17
+#     ICR1_INV2_SMB_Report_<stamp>.xlsx   SMB1 … SMB17
+#     ICR2_INV1_SMB_Report_<stamp>.xlsx   SMB1 … SMB13
+#     ICR2_INV2_SMB_Report_<stamp>.xlsx   SMB1 … SMB13
 #
 # A tab is named for its box alone - SMB1, SMB17 - because the workbook's own
 # name says which inverter those boxes hang off. All four inverters have an
@@ -483,7 +483,7 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
         wb.close()
         data = buf.getvalue()
         report["quality"] = data_quality.combine(qualities) if qualities else None
-        filename = f"Meenakshi_{group_name}_SMB_Report_{stamp}.xlsx"
+        filename = f"{group_name}_SMB_Report_{stamp}.xlsx"
         built.append((data, filename, report))
 
         logger.info("SMB workbook %s | %d sheet(s) | rows=%d | %d bytes",
@@ -507,7 +507,7 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
             under_table=generated_stamp,
         )
         wb.close()
-        built.append((buf.getvalue(), f"Meenakshi_SMB_Report_{stamp}.xlsx", {
+        built.append((buf.getvalue(), f"SMB_Report_{stamp}.xlsx", {
             "layout": "smb", "group": "", "sheets": [], "errors": [], "truncated": [],
             "unknown_equipment": unknown, "skipped_groups": skipped, "quality": None,
             "row_budget_per_sheet": SMB_SHEET_ROW_BUDGET,
@@ -709,7 +709,7 @@ def _build_inverter_workbook(req, room: Optional[str], skipped_rooms,
     # The room appears in the name only for a single-room workbook, which the
     # plant-wide export never asks for.
     room_part = f"_{_safe_name(room)}" if room else ""
-    filename = (f"Meenakshi_Inverter{room_part}_Report_"
+    filename = (f"Inverter{room_part}_Report_"
                 f"{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx")
 
     logger.info("Inverter workbook | sheets=%s | %d bytes | %.0f ms",
@@ -940,7 +940,7 @@ def _build_bay_workbook(req, eq_type: str, rooms, unknown,
     # A per-room MFM export writes more than one file in the same second, so
     # the room goes in the name - and it tells the reader which ICR it holds.
     room_part = f"_{_safe_name(rooms[0])}" if is_mfm and len(rooms) == 1 else ""
-    filename = (f"Meenakshi_{_safe_name(eq_type)}{room_part}_Report_"
+    filename = (f"{_safe_name(eq_type)}{room_part}_Report_"
                 f"{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx")
 
     report["rooms"] = rooms

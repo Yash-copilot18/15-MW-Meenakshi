@@ -2,17 +2,17 @@
 """
 On-disk storage for generated reports.
 
-Everything the Reports module produces is written to ONE flat folder inside the
+Everything the Reports module produces is written inside one folder in the
 user's Downloads folder, where they can find it without opening the project:
 
     %USERPROFILE%/Downloads/15 MW Meenakshi Reports/
-        Meenakshi_Inverter_Report_2026-12-02_11-08-38.xlsx
-        Meenakshi_ICR1_INVERTER1_Report_2026-12-02_11-08-45.csv
+        Inverter/Inverter_Report_2026-12-02_11-08-38.xlsx
+        ICR1_INVERTER1_Report_2026-12-02_11-08-45.csv
         report_index.json
         saved_reports.json
 
-Workbooks and CSVs sit side by side; there are no per-format and no
-per-equipment subfolders. `REPORT_STORAGE_DIR` overrides the location, and the
+A workbook goes in its equipment's subfolder; CSVs stay in the folder itself.
+There are no per-format subfolders. `REPORT_STORAGE_DIR` overrides the location, and the
 default is derived from this file's own path, so it resolves the same whatever
 directory the backend was started from.
 
@@ -240,7 +240,7 @@ def stamp(when: Optional[datetime] = None) -> str:
 
 
 def build_name(prefix: str, ext: str, when: Optional[datetime] = None) -> str:
-    """`Meenakshi_Report_2026-12-02_11-08-38.xlsx` from ('Meenakshi_Report', 'xlsx')."""
+    """`IDT_Report_2026-12-02_11-08-38.xlsx` from ('IDT_Report', 'xlsx')."""
     safe_prefix = re.sub(r"[^A-Za-z0-9._-]", "_", str(prefix)).strip("_") or "Report"
     return f"{safe_prefix}_{stamp(when)}.{ext.lstrip('.')}"
 
