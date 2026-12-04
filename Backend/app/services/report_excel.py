@@ -18,8 +18,9 @@ Design:
     both render through `write_report_sheet`, so the layout is identical.
 
 Layout (per sheet): company header, report title, metadata block, bold/centered
-unit-labelled headers, zebra data rows, borders, frozen header, auto-filter,
-auto-fit columns, DD/MM/YYYY HH:MM:SS timestamps, 3-decimal numbers.
+unit-labelled headers, zebra data rows, borders, frozen header, auto-fit
+columns, DD/MM/YYYY HH:MM:SS timestamps, 3-decimal numbers. No autofilter: a
+dropdown on every heading can hide records from the next reader of the file.
 """
 
 import io
@@ -547,9 +548,9 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
     long-standing wording, so existing callers are unchanged.
 
     `under_table` is a single line written below the table, with one blank row
-    between it and the last measurement, and outside the auto-filter range so a
-    filter or a copy of the table never picks it up. Empty by default, so a
-    caller that does not ask for one gets nothing under its data.
+    between it and the last measurement, so a copy of the table never picks it
+    up. Empty by default, so a caller that does not ask for one gets nothing
+    under its data.
     """
     ws = wb.add_worksheet(sheet_name)
     n = max(len(columns), 1)
@@ -606,9 +607,11 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
                 ws.write(r, ci, str(v), fmt["txt_even" if even else "txt_odd"])
         r += 1
 
-    ws.autofilter(HDR, 0, r - 1, last_col)
+    # No autofilter. The client reads these workbooks as finished reports, and
+    # a dropdown arrow on every heading both clutters the header and invites a
+    # filter that silently hides records from whoever opens the file next.
 
-    # One blank row, then the note - below the filtered range, never inside it.
+    # One blank row, then the note - never adjoining the data.
     if under_table:
         ws.write(r + 1, 0, under_table, fmt["under_table"])
 
@@ -703,7 +706,6 @@ def write_report_sheet_streaming(wb, fmt, sheet_name: str, header: dict,
         if wide_print_layout:
             _apply_wide_print_layout(ws, HDR, HDR + 1, last_col, sheet_name)
     else:
-        ws.autofilter(HDR, 0, r - 1, last_col)
         if wide_print_layout:
             _apply_wide_print_layout(ws, HDR, r, last_col, sheet_name)
 
@@ -933,11 +935,6 @@ def write_sectioned_sheet(wb, fmt, sheet_name: str, header: dict,
         r += 1 + _BLANK_ROWS_BETWEEN
         if len(body) > rows_per_page:
             overflow.append(f"{title} ({len(body)} rows)")
-
-        # Excel permits exactly ONE autofilter per worksheet — apply it to the first
-        # section's table so the columns stay filterable.
-        if hdr_row == first_hdr_row:
-            ws.autofilter(hdr_row, 0, hdr_row + len(body), last_col)
 
     if first_hdr_row is not None:
         ws.freeze_panes(first_hdr_row + 1, 0)

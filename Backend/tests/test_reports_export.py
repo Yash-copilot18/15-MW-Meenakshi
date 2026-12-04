@@ -992,6 +992,30 @@ def test_live():
             import io as _io
             wb = load_workbook(_io.BytesIO(data), read_only=True)
             check("workbook opens with four sheets", wb.sheetnames, ["Inverter", "SMB", "MFM", "IDT"])
+
+            # NO FILTER DROPDOWNS anywhere. A heading with an autofilter arrow
+            # invites a filter that silently hides records from whoever opens
+            # the file next, so no worksheet of any equipment type carries one -
+            # nor an Excel table, which brings its own dropdowns.
+            every = ([("all types", data)]
+                     + [("inverter", d) for d, _, _ in abuilt]
+                     + [("smb", d) for d, _, _ in sbooks]
+                     + [("mfm", d) for d, _, _ in mbuilt]
+                     + [("idt", idt_data)])
+            filtered, tabled = [], []
+            for label, blob in every:
+                fwb = load_workbook(_io.BytesIO(blob))
+                for n in fwb.sheetnames:
+                    fws = fwb[n]
+                    if fws.auto_filter.ref:
+                        filtered.append((label, n, fws.auto_filter.ref))
+                    if getattr(fws, "tables", None):
+                        tabled.append((label, n, list(fws.tables)))
+            check("no worksheet of any type carries an autofilter", filtered, [])
+            check("and no Excel table brings its own dropdowns", tabled, [])
+            check("every equipment type was checked",
+                  sorted({l for l, _ in every}),
+                  ["all types", "idt", "inverter", "mfm", "smb"])
         except ImportError:
             skip("workbook read-back", "openpyxl not installed")
     finally:
