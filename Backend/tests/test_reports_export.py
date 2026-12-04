@@ -239,7 +239,7 @@ def test_live():
         # four verified tables, always all four whatever was selected.
         check("four inverter sheets declared", len(site.INVERTER_SHEETS), 4)
         check("sheet names", [n for n, _ in site.INVERTER_SHEETS],
-              ["ICR1_Inverter_1", "ICR1_Inverter_2", "ICR2_Inverter_1", "ICR2_Inverter_2"])
+              ["ICR1 INV1", "ICR1 INV2", "ICR2 INV1", "ICR2 INV2"])
         check("mapped tables", [t for _, t in site.INVERTER_SHEETS],
               ["ICR1_INVERTER1", "ICR1_INVERTER2", "ICR2_INVERTER1", "ICR2_INVERTER2"])
 
@@ -263,11 +263,11 @@ def test_live():
         # export writes one workbook per room, so the two cannot collide.
         check("two rooms, two inverters each",
               [(room, [n for n, _ in pairs]) for room, pairs in site.INVERTER_ROOMS],
-              [("ICR1", ["Inverter_1", "Inverter_2"]),
-               ("ICR2", ["Inverter_1", "Inverter_2"])])
-        check("no tab carries an ICR prefix",
+              [("ICR1", ["ICR1 INV1", "ICR1 INV2"]),
+               ("ICR2", ["ICR2 INV1", "ICR2 INV2"])])
+        check("each tab names its own room",
               [n for _, pairs in site.INVERTER_ROOMS for n, _ in pairs
-               if n.startswith("ICR")], [])
+               if not n.startswith(site.INVERTER_ROOM_OF[dict(pairs)[n]])], [])
         check("each table maps back to its own room",
               site.INVERTER_ROOM_OF,
               {"ICR1_INVERTER1": "ICR1", "ICR1_INVERTER2": "ICR1",
@@ -285,7 +285,7 @@ def test_live():
         idata, ifilename, ireport = ibuilt[0]
         isheets = {s["name"]: s for s in ireport["sheets"]}
         check("inverter workbook sheet order", [s["name"] for s in ireport["sheets"]],
-              ["Inverter_1", "Inverter_2"])
+              ["ICR1 INV1", "ICR1 INV2"])
         check("inverter filename names the room",
               ifilename.startswith("Meenakshi_Inverter_ICR1_Report_")
               and ifilename.endswith(".xlsx"), True)
@@ -293,8 +293,8 @@ def test_live():
         check("no ICR2 table is in this workbook",
               [x["equipment"] for x in ireport["sheets"]
                if not x["equipment"].startswith("ICR1")], [])
-        check("selected inverter has rows", isheets["Inverter_1"]["records"] > 0, True)
-        check("its unselected room-mate is empty", isheets["Inverter_2"]["records"], 0)
+        check("selected inverter has rows", isheets["ICR1 INV1"]["records"] > 0, True)
+        check("its unselected room-mate is empty", isheets["ICR1 INV2"]["records"], 0)
 
         # Both rooms selected: TWO workbooks, two sheets each, neither holding
         # the other room's tables.
@@ -310,7 +310,7 @@ def test_live():
               ["Meenakshi_Inverter_ICR1", "Meenakshi_Inverter_ICR2"])
         check("two sheets in each, named for the inverter alone",
               [[x["name"] for x in r["sheets"]] for _, _, r in abuilt],
-              [["Inverter_1", "Inverter_2"], ["Inverter_1", "Inverter_2"]])
+              [["ICR1 INV1", "ICR1 INV2"], ["ICR2 INV1", "ICR2 INV2"]])
         check("no workbook holds the other room's tables",
               [(r["room"], x["equipment"]) for _, _, r in abuilt for x in r["sheets"]
                if site.INVERTER_ROOM_OF.get(x["equipment"]) != r["room"]], [])
@@ -319,10 +319,10 @@ def test_live():
 
         # 2026-11-14 holds one retransmitted poll per table. The sheet must carry
         # 1,439 of the 1,440 source rows — the duplicate counted once.
-        q1 = isheets["Inverter_1"]["quality"]
+        q1 = isheets["ICR1 INV1"]["quality"]
         check("source rows on the retransmission day", q1["source_records"], 1440)
         check("duplicate removed", q1["duplicate_records"], 1)
-        check("rows exported", isheets["Inverter_1"]["records"], 1439)
+        check("rows exported", isheets["ICR1 INV1"]["records"], 1439)
 
         # An identifier that is not one of the four is reported, never mapped onto
         # another device.
@@ -345,9 +345,12 @@ def test_live():
             from openpyxl import load_workbook as _lw0
             import io as _io0, re as _re0
             mwb = _lw0(_io0.BytesIO(idata))
-            want = ["Equipment", "Equipment Group", "Aggregation"]
+            # NO metadata block at all now - not even these three. The title
+            # row names the room and the equipment, the row below it the dates.
+            want: list = []
             gone = {"Plant", "Location", "Records", "Source Records",
                     "Unique Measurements", "Duplicates Removed", "Conflicts Flagged",
+                    "Equipment", "Equipment Group", "Aggregation",
                     "From", "To", "Interval", "Generated"}
             for sheet_name in mwb.sheetnames:
                 ms = mwb[sheet_name]
@@ -356,13 +359,11 @@ def test_live():
                          for r in range(report_excel.DATE_ROW + 2, hdr)
                          if ms.cell(r, 1).value not in (None, "")
                          and ms.cell(r, 2).value not in (None, "")]
-                check(f"{sheet_name}: three metadata fields in order",
+                check(f"{sheet_name}: no metadata rows at all",
                       [str(k) for k, _ in pairs], want)
-                check(f"{sheet_name}: its equipment group",
-                      dict(pairs).get("Equipment Group"), "INVERTER")
-                # Equipment is the ROOM alone, never the full inverter table.
-                check(f"{sheet_name}: equipment is the control room",
-                      dict(pairs).get("Equipment"), "ICR1")
+                # The table starts immediately under the date row.
+                check(f"{sheet_name}: the table follows the date row",
+                      hdr, report_excel.DATE_ROW + 2)
                 stray = sorted({str(ms.cell(r, c).value).strip()
                                 for r in range(report_excel.DATE_ROW + 2, hdr + 1)
                                 for c in range(1, (ms.max_column or 1) + 1)
@@ -394,31 +395,39 @@ def test_live():
                       [c.value for c in ms[hdr] if c.value == "Equipment"], [])
             # Plant name and location on ONE line, in ONE cell, on every sheet.
             check("plant and location on a single line",
-                  plant_line(mwb["Inverter_1"]),
+                  plant_line(mwb["ICR1 INV1"]),
                   [f"{site.SITE_NAME.upper()} | {site.SITE_LOCATION.upper()}"])
             check("on EVERY sheet, not just the first",
                   sorted({tuple(plant_line(mwb[n])) for n in mwb.sheetnames}),
                   [(PLANT_LINE,)])
             check("the line is merged across the centre of the band",
                   any(str(m).endswith(f"{report_excel.LOGO_ROWS}")
-                      and mwb["Inverter_1"][str(m).split(":")[0]].value == PLANT_LINE
-                      for m in mwb["Inverter_1"].merged_cells.ranges), True)
+                      and mwb["ICR1 INV1"][str(m).split(":")[0]].value == PLANT_LINE
+                      for m in mwb["ICR1 INV1"].merged_cells.ranges), True)
             # Row 4 names the report, row 5 the dates - both from the selection.
-            check("the report title row follows the selection",
-                  mwb["Inverter_1"].cell(TITLE_ROW, 1).value,
-                  f"INVERTER REPORT - {intervals.interval_label(ireq.interval).upper()}")
-            check("the same title on every sheet",
-                  sorted({mwb[n].cell(TITLE_ROW, 1).value for n in mwb.sheetnames}),
-                  [f"INVERTER REPORT - {intervals.interval_label(ireq.interval).upper()}"])
+            # The title names THIS worksheet - room, inverter, interval.
+            _word = report_excel.interval_word(intervals.interval_label(ireq.interval))
+            check("the title names the room and the inverter",
+                  mwb["ICR1 INV1"].cell(TITLE_ROW, 1).value,
+                  f"ICR1 INV1 {_word} REPORT")
+            check("and differs per sheet",
+                  [mwb[n].cell(TITLE_ROW, 1).value for n in mwb.sheetnames],
+                  [f"ICR1 INV1 {_word} REPORT", f"ICR1 INV2 {_word} REPORT"])
+            check("Hourly reads HOUR, never HOURLY",
+                  report_excel.interval_word("Hourly"), "HOUR")
+            check("the minute intervals keep their number",
+                  [report_excel.interval_word(x) for x in
+                   ("1 Minute", "5 Minutes", "15 Minutes", "30 Minutes")],
+                  ["1 MINUTE", "5 MINUTE", "15 MINUTE", "30 MINUTE"])
             check("the date row carries the selected range, DD/MM/YYYY",
-                  mwb["Inverter_1"].cell(DATE_ROW, 1).value,
+                  mwb["ICR1 INV1"].cell(DATE_ROW, 1).value,
                   f"DATE: {ireq.from_datetime.strftime('%d/%m/%Y')}"
                   f" TO {ireq.to_datetime.strftime('%d/%m/%Y')}")
             check("and only once in the sheet",
                   sum(1 for r in range(1, 40)
                       for c in range(1, 4)
-                      if isinstance(mwb["Inverter_1"].cell(r, c).value, str)
-                      and mwb["Inverter_1"].cell(r, c).value.startswith("DATE:")), 1)
+                      if isinstance(mwb["ICR1 INV1"].cell(r, c).value, str)
+                      and mwb["ICR1 INV1"].cell(r, c).value.startswith("DATE:")), 1)
             # Both marks ride above the heading on every worksheet: ACE RenewTech
             # on the left, Trinity Touch at the right-hand end. Read from the
             # package itself - openpyxl drops images when Pillow is absent, so
@@ -574,8 +583,9 @@ def test_live():
         try:
             from openpyxl import load_workbook as _lw3
             import io as _io3
-            magg = intervals.agg_label(mboth.interval, mboth.agg_function).upper()
+            mword = report_excel.interval_word(intervals.interval_label(mboth.interval))
             seen_meta, stamp_counts, firsts, equip_cols = [], [], set(), []
+            seen_titles: list = []
             for mdata2, _, mrep2 in mbuilt:
                 room = mrep2["rooms"][0]
                 mwb2 = _lw3(_io3.BytesIO(mdata2))
@@ -588,6 +598,7 @@ def test_live():
                     seen_meta.append([(ws2.cell(r, 1).value, ws2.cell(r, 2).value)
                                       for r in range(report_excel.DATE_ROW + 2, h2)
                                       if ws2.cell(r, 1).value])
+                    seen_titles.append(ws2.cell(report_excel.TITLE_ROW + 1, 1).value)
                     heads2 = [c.value for c in ws2[h2] if c.value]
                     firsts.add(heads2[0])
                     equip_cols += [h for h in heads2 if h == "Equipment"]
@@ -595,14 +606,15 @@ def test_live():
                         1 for row in ws2.iter_rows(min_row=h2 + 1, max_col=1, values_only=True)
                         if isinstance(row[0], str)
                         and row[0].startswith("Generated Date & Time:")))
-            # Equipment is the ROOM alone and comes first, then the group, then
-            # the aggregation actually selected - three rows, nothing else.
-            check("every sheet's metadata is room, group, aggregation",
-                  sorted({tuple(m) for m in seen_meta}),
-                  [(("Equipment", "ICR1"), ("Equipment Group", "MFM"),
-                    ("Aggregation", magg)),
-                   (("Equipment", "ICR2"), ("Equipment Group", "MFM"),
-                    ("Aggregation", magg))])
+            # No metadata rows at all - the title row carries the room and
+            # the equipment instead.
+            check("no sheet carries a metadata block",
+                  sorted({tuple(m) for m in seen_meta}), [()])
+            check("the title names the room and the equipment",
+                  sorted(seen_titles),
+                  sorted(f"{room} {n} {mword} REPORT"
+                         for room in ("ICR1", "ICR2")
+                         for n, _ in site.mfm_bay_sheets([room])))
             check("Timestamp leads every measurement table",
                   firsts, {"Timestamp (DD/MM/YYYY HH:MM:SS)"})
             check("no sheet carries an Equipment column", equip_cols, [])
@@ -711,7 +723,7 @@ def test_live():
             from openpyxl import load_workbook as _lw4
             import io as _io4, re as _re4
             dwb = _lw4(_io4.BytesIO(idt_data))
-            iagg = intervals.agg_label(ireq2.interval, ireq2.agg_function).upper()
+            iword = report_excel.interval_word(intervals.interval_label(ireq2.interval))
             check("the two transformers keep their own worksheets",
                   dwb.sheetnames, ["ICR1_IDT", "ICR2_IDT"])
             for n in dwb.sheetnames:
@@ -720,9 +732,10 @@ def test_live():
                 dmeta = [(dws.cell(r, 1).value, dws.cell(r, 2).value)
                          for r in range(report_excel.DATE_ROW + 2, dh)
                          if dws.cell(r, 1).value]
-                check(f"{n}: its control room, group, aggregation",
-                      dmeta, [("Equipment", n.split("_")[0]),
-                              ("Equipment Group", "IDT"), ("Aggregation", iagg)])
+                check(f"{n}: no metadata rows", dmeta, [])
+                check(f"{n}: the title names the room and the transformer",
+                      dws.cell(report_excel.TITLE_ROW + 1, 1).value,
+                      f"{n.split('_')[0]} IDT {iword} REPORT")
                 dhead = [c.value for c in dws[dh] if c.value]
                 check(f"{n}: Timestamp leads the table",
                       dhead[0], "Timestamp (DD/MM/YYYY HH:MM:SS)")
@@ -987,18 +1000,16 @@ def test_live():
             check("Timestamp is the first measurement column",
                   _head[0], "Timestamp (DD/MM/YYYY HH:MM:SS)")
             check("no Equipment column in the table", "Equipment" in _head, False)
-            # Three metadata fields, Equipment first and the CONTROL ROOM
-            # alone - which inverter's boxes these are is in the filename.
+            # No metadata block: the title row carries all of it.
             _meta = [(_ws.cell(r, 1).value, _ws.cell(r, 2).value)
                      for r in range(report_excel.DATE_ROW + 2, _h)
                      if _ws.cell(r, 1).value]
-            check("metadata names its control room, Equipment first",
-                  _meta, [("Equipment", site.smb_parent(sheets[0][1]).split("_")[0]),
-                          ("Equipment Group", "SMB"),
-                          ("Aggregation",
-                           intervals.agg_label(sreq.interval, sreq.agg_function).upper())])
-            check("and never the full inverter identifier",
-                  [v for k, v in _meta if k == "Equipment" and "_" in str(v)], [])
+            check("no metadata rows", _meta, [])
+            check("the title names the room, the inverter group and the box",
+                  _ws.cell(report_excel.TITLE_ROW + 1, 1).value,
+                  f"{site.smb_group_name(sheets[0][1]).replace('_', ' ')} SMB1 "
+                  f"{report_excel.interval_word(intervals.interval_label(sreq.interval))}"
+                  f" REPORT")
             # The generation stamp sits under the data, one blank row below it,
             # and nowhere else on the sheet.
             _rows = [r for r in _ws.iter_rows(min_row=_h + 1, values_only=True)
@@ -1023,7 +1034,7 @@ def test_live():
             import io as _io2
             iwb = _lw(_io2.BytesIO(idata), read_only=True)
             check("the ICR1 workbook opens with its two sheets", iwb.sheetnames,
-                  ["Inverter_1", "Inverter_2"])
+                  ["ICR1 INV1", "ICR1 INV2"])
         except ImportError:
             skip("inverter workbook read-back", "openpyxl not installed")
 

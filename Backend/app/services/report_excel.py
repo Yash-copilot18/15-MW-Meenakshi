@@ -24,6 +24,7 @@ dropdown on every heading can hide records from the next reader of the file.
 """
 
 import io
+import re
 import os
 import struct
 import time
@@ -389,7 +390,12 @@ def header_columns(widths_px: List[int]) -> List[int]:
 
 
 def plant_line_format(wb, centre_px: float):
-    """A bold, centred format sized so the plant line stays on ONE line.
+    """A bold format sized so the plant line stays on ONE line.
+
+    LEFT-aligned, so the heading begins immediately beside the ACE logo. It
+    used to be centred in its section, which reads well on a three-column SMB
+    sheet but pushes the heading into the middle distance on a 33-column MFM
+    sheet - far from the logo it belongs next to.
 
     Excel clips a merged cell instead of overflowing it and ignores shrink-to-fit
     on merges, so the font size is chosen from the width actually available.
@@ -398,8 +404,8 @@ def plant_line_format(wb, centre_px: float):
             if centre_px > 0 else _PLANT_PT_MIN)
     size = max(_PLANT_PT_MIN, min(_PLANT_PT_MAX, int(fits)))
     return wb.add_format({"font_name": "Calibri", "font_size": size, "bold": True,
-                          "font_color": BLACK, "align": "center", "valign": "vcenter",
-                          "border": 1, "border_color": BORDER})
+                          "font_color": BLACK, "align": "left", "valign": "vcenter",
+                          "indent": 1, "border": 1, "border_color": BORDER})
 
 
 def _place_logo(ws, path: str, x: float, section_px: float, height: float,
@@ -469,13 +475,38 @@ def write_report_banner(wb, ws, fmt, widths_px: List[int]) -> None:
     _place_logo(ws, TRINITY_LOGO, left_px + centre_px, right_px, height, "right")
 
 
-def _report_title(header: dict) -> str:
-    """"INVERTER REPORT - HOURLY", from the type and interval actually selected."""
-    kind = str(header.get("report_type") or "").strip().upper()
-    every = str(header.get("interval_label") or "").strip().upper()
-    if not kind:
+def interval_word(interval_label: str) -> str:
+    """The client's wording for an interval: "HOUR", "15 MINUTE", "1 MINUTE".
+
+    Hourly is "HOUR REPORT", never "HOURLY REPORT"; every other interval keeps
+    its number and the singular "MINUTE". An interval this does not recognise
+    (raw data, say) falls back to its own label, so a new one never silently
+    produces a title that reads as another.
+    """
+    label = str(interval_label or "").strip()
+    if not label:
         return ""
-    return f"{kind} REPORT - {every}" if every else f"{kind} REPORT"
+    if label.lower().startswith("hour"):
+        return "HOUR"
+    m = re.match(r"(\d+)\s*minute", label, re.I)
+    return f"{m.group(1)} MINUTE" if m else label.upper()
+
+
+def _report_title(header: dict) -> str:
+    """The second header row - "ICR1 INV1 HOUR REPORT".
+
+    `title_subject` names the control room and the equipment this worksheet
+    holds, so the title identifies the sheet rather than only its report type.
+    Without one it falls back to the equipment type, which is what a layout
+    that has no single piece of equipment per sheet needs.
+    """
+    subject = str(header.get("title_subject") or "").strip().upper()
+    kind = str(header.get("report_type") or "").strip().upper()
+    every = interval_word(header.get("interval_label"))
+    lead = subject or kind
+    if not lead:
+        return ""
+    return f"{lead} {every} REPORT" if every else f"{lead} REPORT"
 
 
 def _date_range(header: dict) -> str:
@@ -521,7 +552,12 @@ def _write_report_header(wb, ws, fmt, widths_px: List[int], header: dict) -> int
                    _date_range(header), fmt["date_range"])
     ws.set_row(DATE_ROW, 20)
 
+    # With no metadata the table follows the date row directly - no gap, and no
+    # band of empty rows where the block used to be. A layout that still passes
+    # metadata keeps its block and the blank row that separates it.
     meta = _meta_fields(header)
+    if not meta:
+        return DATE_ROW + 1
     for i, (k, v) in enumerate(meta):
         r = META_TOP + i
         ws.write(r, 0, k, fmt["meta_lbl"])

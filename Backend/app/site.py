@@ -81,11 +81,15 @@ INVERTERS = ["ICR1_INVERTER1", "ICR1_INVERTER2", "ICR2_INVERTER1", "ICR2_INVERTE
 #     ICR2), matching their 4,239 kW and 3,300 kW nameplates.
 #
 # Ordered: the workbook's worksheets appear in this order.
+# The client names these tabs "ICR1 INV1" - the control room, then the
+# inverter, spaced rather than underscored. The room stays in the tab name, so
+# the four names are unique even though the export still writes one workbook
+# per room.
 INVERTER_SHEETS: List[tuple] = [
-    ("ICR1_Inverter_1", "ICR1_INVERTER1"),
-    ("ICR1_Inverter_2", "ICR1_INVERTER2"),
-    ("ICR2_Inverter_1", "ICR2_INVERTER1"),
-    ("ICR2_Inverter_2", "ICR2_INVERTER2"),
+    ("ICR1 INV1", "ICR1_INVERTER1"),
+    ("ICR1 INV2", "ICR1_INVERTER2"),
+    ("ICR2 INV1", "ICR2_INVERTER1"),
+    ("ICR2 INV2", "ICR2_INVERTER2"),
 ]
 
 # table -> worksheet name
@@ -95,15 +99,13 @@ INVERTER_SHEET_OF: Dict[str, str] = {tbl: sheet for sheet, tbl in INVERTER_SHEET
 def _inverter_rooms() -> List[tuple]:
     """[(room, [(worksheet name, table)])] - the inverters of each control room.
 
-    Derived from INVERTER_SHEETS by splitting each name at its room prefix, so
-    the two stay in step: "ICR1_Inverter_1" is ICR1's "Inverter_1". An inverter
-    export writes one workbook per room, so a tab is named for the inverter
-    alone and the two rooms' sheets can never collide.
+    Derived from INVERTER_SHEETS by reading the room off the front of each
+    name, so the two stay in step: "ICR1 INV1" belongs to ICR1. The tab keeps
+    its full name; the room is what decides which workbook it lands in.
     """
     rooms: Dict[str, List[tuple]] = {}
     for sheet, tbl in INVERTER_SHEETS:
-        room, _, short = sheet.partition("_")
-        rooms.setdefault(room, []).append((short or sheet, tbl))
+        rooms.setdefault(sheet.split(" ")[0], []).append((sheet, tbl))
     return list(rooms.items())
 
 

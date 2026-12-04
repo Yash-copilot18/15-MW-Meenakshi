@@ -81,7 +81,8 @@ def _meta_block(group, equipment, req, interval_label, agg_label, generated_at):
     ]
 
 
-def _header(subtitle: str, report_type: str, meta_fields, req, interval_label: str) -> dict:
+def _header(subtitle: str, report_type: str, meta_fields, req, interval_label: str,
+            title_subject: str = "") -> dict:
     """The header every worksheet is rendered from.
 
     `report_type` and `interval_label` drive the second header row ("SMB REPORT
@@ -92,6 +93,9 @@ def _header(subtitle: str, report_type: str, meta_fields, req, interval_label: s
     return {
         "subtitle": subtitle,
         "meta_fields": meta_fields,
+        # The control room and equipment this worksheet holds - "ICR1 INV1" -
+        # which the shared renderer turns into "ICR1 INV1 HOUR REPORT".
+        "title_subject": title_subject,
         "report_type": report_type,
         "interval_label": interval_label,
         "from_dt": req.from_datetime,
@@ -458,13 +462,10 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
             report_excel.write_report_sheet(
                 wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
                 _header(f"{table} — Combiner Box Data Report", "SMB",
-                        # Equipment is the CONTROL ROOM alone - "ICR1", never
-                        # "ICR1_INVERTER1" - and comes first. Which inverter's
-                        # boxes these are is in the workbook's own filename.
-                        [("Equipment",       inverter.split("_")[0]),
-                         ("Equipment Group", "SMB"),
-                         ("Aggregation",     agg_label)],
-                        req, interval_label),
+                        # No metadata block: the title row names the room, the
+                        # inverter group and the box itself.
+                        [], req, interval_label,
+                        title_subject=f"{group_name.replace('_', ' ')} {sheet_name}"),
                 columns, rows, units.header_of,
                 nodata_message=SMB_NO_RECORDS.format(
                     sheet=table, frm=_fmt_dt(req.from_datetime),
@@ -500,10 +501,7 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
         fmt = report_excel.make_formats(wb)
         report_excel.write_report_sheet(
             wb, fmt, "SMB",
-            _header("Combiner Box Data Report", "SMB",
-                    [("Equipment", ""), ("Equipment Group", "SMB"),
-                     ("Aggregation", agg_label)],
-                    req, interval_label),
+            _header("Combiner Box Data Report", "SMB", [], req, interval_label),
             ["timestamp"], [], units.header_of,
             nodata_message=SMB_NOT_SELECTED.format(sheet="SMB"),
             under_table=generated_stamp,
@@ -693,11 +691,10 @@ def _build_inverter_workbook(req, room: Optional[str], skipped_rooms,
         # `report_excel.write_report_sheet` derives the header row from the length
         # of this list, so shortening it moves the table up rather than leaving a
         # gap.
-        meta_fields = [
-            ("Equipment",       room or site.INVERTER_ROOM_OF.get(table) or table),
-            ("Equipment Group", "INVERTER"),
-            ("Aggregation",     agg_label),
-        ]
+        # No metadata block at all: the room, the equipment and the interval
+        # are in the title row, and the dates in the row below it, so the three
+        # rows that used to sit here only repeated what the header already said.
+        meta_fields: List[tuple] = []
 
         message = (INVERTER_NO_RECORDS if is_selected else INVERTER_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
@@ -705,7 +702,7 @@ def _build_inverter_workbook(req, room: Optional[str], skipped_rooms,
         report_excel.write_report_sheet(
             wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
             _header(f"{sheet_name} — Inverter Data Report", "Inverter",
-                    meta_fields, req, interval_label),
+                    meta_fields, req, interval_label, title_subject=sheet_name),
             columns, rows, units.header_of, nodata_message=message,
             under_table=under_table,
         )
@@ -919,14 +916,16 @@ def _build_bay_workbook(req, eq_type: str, rooms, unknown,
         if quality:
             all_quality.append(quality)
 
-        # Equipment is the CONTROL ROOM alone - "ICR1", never
-        # "ICR1_INCOMER1_MFM" or "ICR1_IDT" - read from the bay mapping for
-        # this worksheet's own table, and it comes first.
-        meta_fields = [
-            ("Equipment",       sheet_room.get(table) or table),
-            ("Equipment Group", eq_type.upper()),
-            ("Aggregation",     agg_label),
-        ]
+        # No metadata block: the title row below carries the room and the
+        # equipment, so repeating them here said nothing new.
+        meta_fields: List[tuple] = []
+        # "ICR1 ACDB", "ICR2 IDT" - the room, then this sheet's own equipment
+        # with any room prefix taken off, so the title never reads "ICR1
+        # ICR1_IDT".
+        room_here = sheet_room.get(table) or ""
+        short = sheet_name[len(room_here) + 1:] if (
+            room_here and sheet_name.startswith(room_here + "_")) else sheet_name
+        subject = f"{room_here} {short}".strip()
 
         message = (BAY_NO_RECORDS if is_selected else BAY_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
@@ -934,7 +933,7 @@ def _build_bay_workbook(req, eq_type: str, rooms, unknown,
         report_excel.write_report_sheet(
             wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
             _header(f"{sheet_name} — {eq_type} Data Report", eq_type,
-                    meta_fields, req, interval_label),
+                    meta_fields, req, interval_label, title_subject=subject),
             columns, rows, units.header_of, nodata_message=message,
             under_table=under_table,
         )

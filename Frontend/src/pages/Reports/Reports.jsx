@@ -1634,14 +1634,14 @@ export default function Reports() {
           <ExportBtn onClick={handleExportExcel} icon="📗" label="Excel" />
 
           {/* Excel export scope.
-              · Inverter  → one worksheet per inverter (ICR1_Inverter_1 …), so
+              · Inverter  → one workbook per room, one worksheet per inverter (ICR1 INV1 …), so
                             there is no scope to choose.
               · SMB       → one worksheet per combiner box, sixty of them.
               · any other → one worksheet per equipment category, and this decides
                             how many of the four carry rows. */}
           {eqType === 'Inverter' ? (
             <span className="text-[11px] text-ge-text3"
-              title="ICR1_Inverter_1 · ICR1_Inverter_2 · ICR2_Inverter_1 · ICR2_Inverter_2">
+              title="ICR1 INV1 · ICR1 INV2 · ICR2 INV1 · ICR2 INV2">
               Workbook: one sheet per inverter
             </span>
           ) : eqType === 'IDT' ? (
