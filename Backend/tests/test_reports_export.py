@@ -259,30 +259,70 @@ def test_live():
                 for _, t in site.INVERTER_SHEETS}
         check("identical column sets", len(set(sets.values())), 1)
 
-        # One inverter selected: its sheet fills, the other three keep their
-        # worksheet and say they were not selected.
+        # Each control room's inverters, under tab names of their own - the
+        # export writes one workbook per room, so the two cannot collide.
+        check("two rooms, two inverters each",
+              [(room, [n for n, _ in pairs]) for room, pairs in site.INVERTER_ROOMS],
+              [("ICR1", ["Inverter_1", "Inverter_2"]),
+               ("ICR2", ["Inverter_1", "Inverter_2"])])
+        check("no tab carries an ICR prefix",
+              [n for _, pairs in site.INVERTER_ROOMS for n, _ in pairs
+               if n.startswith("ICR")], [])
+        check("each table maps back to its own room",
+              site.INVERTER_ROOM_OF,
+              {"ICR1_INVERTER1": "ICR1", "ICR1_INVERTER2": "ICR1",
+               "ICR2_INVERTER1": "ICR2", "ICR2_INVERTER2": "ICR2"})
+
+        # One inverter selected: its own room's workbook, its sheet filled and
+        # its room-mate saying it was not selected. ICR2 is not written at all.
         ireq = ReportDataRequest(
             equipment_type="Inverter", equipment_id="ICR1_INVERTER1",
             equipment_ids=["ICR1_INVERTER1"], tags=["AC_POWER", "TODAY_GENERATION"],
             from_datetime="2026-11-14T00:00:00", to_datetime="2026-11-14T23:59:59",
             interval="raw", agg_function="avg")
-        idata, ifilename, ireport = w4.build_inverters(ireq)
+        ibuilt = w4.build_inverters(ireq)
+        check("one room selected gives one workbook", len(ibuilt), 1)
+        idata, ifilename, ireport = ibuilt[0]
         isheets = {s["name"]: s for s in ireport["sheets"]}
         check("inverter workbook sheet order", [s["name"] for s in ireport["sheets"]],
-              ["ICR1_Inverter_1", "ICR1_Inverter_2", "ICR2_Inverter_1", "ICR2_Inverter_2"])
-        check("inverter filename", ifilename.startswith("Meenakshi_Inverter_Report_")
+              ["Inverter_1", "Inverter_2"])
+        check("inverter filename names the room",
+              ifilename.startswith("Meenakshi_Inverter_ICR1_Report_")
               and ifilename.endswith(".xlsx"), True)
-        check("selected inverter has rows", isheets["ICR1_Inverter_1"]["records"] > 0, True)
-        check("unselected inverters empty",
-              [isheets[n]["records"] for n in
-               ("ICR1_Inverter_2", "ICR2_Inverter_1", "ICR2_Inverter_2")], [0, 0, 0])
+        check("the other room is reported, not written", ireport["skipped_rooms"], ["ICR2"])
+        check("no ICR2 table is in this workbook",
+              [x["equipment"] for x in ireport["sheets"]
+               if not x["equipment"].startswith("ICR1")], [])
+        check("selected inverter has rows", isheets["Inverter_1"]["records"] > 0, True)
+        check("its unselected room-mate is empty", isheets["Inverter_2"]["records"], 0)
+
+        # Both rooms selected: TWO workbooks, two sheets each, neither holding
+        # the other room's tables.
+        allreq = ReportDataRequest(
+            equipment_type="Inverter", equipment_id="ICR1_INVERTER1",
+            equipment_ids=list(site.INVERTERS), tags=["AC_POWER"],
+            from_datetime="2026-11-13T00:00:00", to_datetime="2026-11-13T02:00:00",
+            interval="hourly", agg_function="avg")
+        abuilt = w4.build_inverters(allreq)
+        check("two rooms give two workbooks", len(abuilt), 2)
+        check("each filename names its room",
+              [f.split("_Report_")[0] for _, f, _ in abuilt],
+              ["Meenakshi_Inverter_ICR1", "Meenakshi_Inverter_ICR2"])
+        check("two sheets in each, named for the inverter alone",
+              [[x["name"] for x in r["sheets"]] for _, _, r in abuilt],
+              [["Inverter_1", "Inverter_2"], ["Inverter_1", "Inverter_2"]])
+        check("no workbook holds the other room's tables",
+              [(r["room"], x["equipment"]) for _, _, r in abuilt for x in r["sheets"]
+               if site.INVERTER_ROOM_OF.get(x["equipment"]) != r["room"]], [])
+        check("every inverter filled", [x["records"] for _, _, r in abuilt
+                                        for x in r["sheets"]], [2, 2, 2, 2])
 
         # 2026-11-14 holds one retransmitted poll per table. The sheet must carry
         # 1,439 of the 1,440 source rows — the duplicate counted once.
-        q1 = isheets["ICR1_Inverter_1"]["quality"]
+        q1 = isheets["Inverter_1"]["quality"]
         check("source rows on the retransmission day", q1["source_records"], 1440)
         check("duplicate removed", q1["duplicate_records"], 1)
-        check("rows exported", isheets["ICR1_Inverter_1"]["records"], 1439)
+        check("rows exported", isheets["Inverter_1"]["records"], 1439)
 
         # An identifier that is not one of the four is reported, never mapped onto
         # another device.
@@ -291,7 +331,7 @@ def test_live():
             equipment_ids=["ICR9_INVERTER7"], tags=["AC_POWER"],
             from_datetime="2026-11-14T00:00:00", to_datetime="2026-11-14T01:00:00",
             interval="raw", agg_function="avg")
-        _, _, breport = w4.build_inverters(breq)
+        [(_, _, breport)] = w4.build_inverters(breq)
         check("unknown identifier reported", breport["unknown_equipment"], ["ICR9_INVERTER7"])
         check("unknown identifier produced no rows",
               sum(s["records"] for s in breport["sheets"]), 0)
@@ -303,62 +343,82 @@ def test_live():
         # repeating them here only made the reader read the same facts twice.
         try:
             from openpyxl import load_workbook as _lw0
-            import io as _io0
+            import io as _io0, re as _re0
             mwb = _lw0(_io0.BytesIO(idata))
-            want = ["Equipment Group", "Aggregation"]
+            want = ["Equipment", "Equipment Group", "Aggregation"]
             gone = {"Plant", "Location", "Records", "Source Records",
                     "Unique Measurements", "Duplicates Removed", "Conflicts Flagged",
-                    "Equipment", "From", "To", "Interval", "Generated"}
-            for sheet_name, table_name in site.INVERTER_SHEETS:
+                    "From", "To", "Interval", "Generated"}
+            for sheet_name in mwb.sheetnames:
                 ms = mwb[sheet_name]
                 hdr = int(ms.freeze_panes[1:]) - 1
                 pairs = [(ms.cell(r, 1).value, ms.cell(r, 2).value)
                          for r in range(report_excel.DATE_ROW + 2, hdr)
                          if ms.cell(r, 1).value not in (None, "")
                          and ms.cell(r, 2).value not in (None, "")]
-                check(f"{sheet_name}: two metadata fields in order",
+                check(f"{sheet_name}: three metadata fields in order",
                       [str(k) for k, _ in pairs], want)
                 check(f"{sheet_name}: its equipment group",
                       dict(pairs).get("Equipment Group"), "INVERTER")
+                # Equipment is the ROOM alone, never the full inverter table.
+                check(f"{sheet_name}: equipment is the control room",
+                      dict(pairs).get("Equipment"), "ICR1")
                 stray = sorted({str(ms.cell(r, c).value).strip()
                                 for r in range(report_excel.DATE_ROW + 2, hdr + 1)
                                 for c in range(1, (ms.max_column or 1) + 1)
                                 if isinstance(ms.cell(r, c).value, str)
                                 and ms.cell(r, c).value.strip() in gone})
                 check(f"{sheet_name}: removed fields absent", stray, [])
-                # Nothing is written under the last data row - the count and
-                # "Generated" line that used to sit there read as data.
+                # One blank row, then the export's own IST time, and nothing
+                # else: no record count, no second stamp.
                 last = max((c.row for c in ms["A"] if c.value is not None), default=0)
-                check(f"{sheet_name}: no footer under the table",
-                      ms.cell(last, 1).value not in (None, "")
-                      and "records" not in str(ms.cell(last, 1).value), True)
+                stamp = str(ms.cell(last, 1).value or "")
+                check(f"{sheet_name}: the IST stamp closes the sheet",
+                      bool(_re0.fullmatch(
+                          r"Generated Date & Time: \d{2}/\d{2}/\d{4} "
+                          r"\d{2}:\d{2}:\d{2}", stamp)), True)
+                check(f"{sheet_name}: and it is bold", ms.cell(last, 1).font.bold, True)
+                check(f"{sheet_name}: one blank row above it",
+                      ms.cell(last - 1, 1).value in (None, ""), True)
+                check(f"{sheet_name}: no record count anywhere under the table",
+                      [r for r in range(hdr + 1, last + 1)
+                       if "records" in str(ms.cell(r, 1).value or "").lower()
+                       and not str(ms.cell(r, 1).value).startswith("No data")], [])
+                check(f"{sheet_name}: exactly one stamp",
+                      sum(1 for r in range(hdr + 1, last + 1)
+                          if str(ms.cell(r, 1).value or "")
+                          .startswith("Generated Date & Time:")), 1)
+                check(f"{sheet_name}: Timestamp leads the table",
+                      ms.cell(hdr, 1).value, "Timestamp (DD/MM/YYYY HH:MM:SS)")
+                check(f"{sheet_name}: no Equipment column",
+                      [c.value for c in ms[hdr] if c.value == "Equipment"], [])
             # Plant name and location on ONE line, in ONE cell, on every sheet.
             check("plant and location on a single line",
-                  plant_line(mwb["ICR1_Inverter_1"]),
+                  plant_line(mwb["Inverter_1"]),
                   [f"{site.SITE_NAME.upper()} | {site.SITE_LOCATION.upper()}"])
             check("on EVERY sheet, not just the first",
                   sorted({tuple(plant_line(mwb[n])) for n in mwb.sheetnames}),
                   [(PLANT_LINE,)])
             check("the line is merged across the centre of the band",
                   any(str(m).endswith(f"{report_excel.LOGO_ROWS}")
-                      and mwb["ICR1_Inverter_1"][str(m).split(":")[0]].value == PLANT_LINE
-                      for m in mwb["ICR1_Inverter_1"].merged_cells.ranges), True)
+                      and mwb["Inverter_1"][str(m).split(":")[0]].value == PLANT_LINE
+                      for m in mwb["Inverter_1"].merged_cells.ranges), True)
             # Row 4 names the report, row 5 the dates - both from the selection.
             check("the report title row follows the selection",
-                  mwb["ICR1_Inverter_1"].cell(TITLE_ROW, 1).value,
+                  mwb["Inverter_1"].cell(TITLE_ROW, 1).value,
                   f"INVERTER REPORT - {intervals.interval_label(ireq.interval).upper()}")
             check("the same title on every sheet",
                   sorted({mwb[n].cell(TITLE_ROW, 1).value for n in mwb.sheetnames}),
                   [f"INVERTER REPORT - {intervals.interval_label(ireq.interval).upper()}"])
             check("the date row carries the selected range, DD/MM/YYYY",
-                  mwb["ICR1_Inverter_1"].cell(DATE_ROW, 1).value,
+                  mwb["Inverter_1"].cell(DATE_ROW, 1).value,
                   f"DATE: {ireq.from_datetime.strftime('%d/%m/%Y')}"
                   f" TO {ireq.to_datetime.strftime('%d/%m/%Y')}")
             check("and only once in the sheet",
                   sum(1 for r in range(1, 40)
                       for c in range(1, 4)
-                      if isinstance(mwb["ICR1_Inverter_1"].cell(r, c).value, str)
-                      and mwb["ICR1_Inverter_1"].cell(r, c).value.startswith("DATE:")), 1)
+                      if isinstance(mwb["Inverter_1"].cell(r, c).value, str)
+                      and mwb["Inverter_1"].cell(r, c).value.startswith("DATE:")), 1)
             # Both marks ride above the heading on every worksheet: ACE RenewTech
             # on the left, Trinity Touch at the right-hand end. Read from the
             # package itself - openpyxl drops images when Pillow is absent, so
@@ -921,8 +981,8 @@ def test_live():
             from openpyxl import load_workbook as _lw
             import io as _io2
             iwb = _lw(_io2.BytesIO(idata), read_only=True)
-            check("inverter workbook opens with its four sheets", iwb.sheetnames,
-                  ["ICR1_Inverter_1", "ICR1_Inverter_2", "ICR2_Inverter_1", "ICR2_Inverter_2"])
+            check("the ICR1 workbook opens with its two sheets", iwb.sheetnames,
+                  ["Inverter_1", "Inverter_2"])
         except ImportError:
             skip("inverter workbook read-back", "openpyxl not installed")
 

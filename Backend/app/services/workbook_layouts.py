@@ -546,7 +546,38 @@ INVERTER_NO_RECORDS   = ("No data available — {sheet} returned no records for 
 
 
 def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
-    """One workbook, one worksheet per inverter. Returns (bytes, filename, report)."""
+    """The inverter workbooks. Returns [(bytes, filename, report)].
+
+    ONE WORKBOOK PER CONTROL ROOM, so a worksheet tab is named for the inverter
+    alone - Inverter_1, Inverter_2 - without ICR1's and ICR2's sheets colliding,
+    and neither file can hold the other room's data. A room with none of its
+    inverters selected is not written at all; it is listed in `skipped_rooms`.
+    """
+    asked = {e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()}
+    rooms = [room for room, pairs in site.INVERTER_ROOMS
+             if any(tbl in asked for _, tbl in pairs)]
+    skipped = [room for room, _ in site.INVERTER_ROOMS if room not in rooms]
+    if not rooms:
+        # Nothing recognisable was selected. One workbook still goes out, so the
+        # reader sees which identifiers were rejected rather than no file at all.
+        return [_build_inverter_workbook(req, None, [], progress=progress)]
+
+    # One stamp for the whole export, so both files say when the export ran.
+    stamp = generated_line()
+    out, n = [], len(rooms)
+    for i, room in enumerate(rooms):
+        def step(pct: int, msg: str, i=i, room=room) -> None:
+            if progress:
+                progress(int((i + pct / 100) / n * 100), f"{room}: {msg}")
+        out.append(_build_inverter_workbook(
+            req, room, skipped, generated_stamp=stamp, progress=step))
+    return out
+
+
+def _build_inverter_workbook(req, room: Optional[str], skipped_rooms,
+                             generated_stamp: Optional[str] = None,
+                             progress: Optional[Callable[[int, str], None]] = None):
+    """One control room's inverter workbook. Returns (bytes, filename, report)."""
     import io
 
     t0 = time.perf_counter()
@@ -558,12 +589,18 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
     agg_label      = intervals.agg_label(req.interval, req.agg_function)
     generated_at   = datetime.now()
 
+    # This room's inverters, under their own short names. With no room (nothing
+    # recognisable selected) every inverter is listed, so the rejected
+    # identifiers are reported against the full set.
+    sheets   = (dict(site.INVERTER_ROOMS).get(room) if room
+                else [(n.partition("_")[2] or n, t) for n, t in site.INVERTER_SHEETS])
     known    = {tbl for _, tbl in site.INVERTER_SHEETS}
     # Only the identifiers the user actually chose, and only ones that are real
     # inverter tables — an unknown identifier is reported, never silently mapped
     # onto some other device.
     asked    = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
-    selected = [e for e in asked if e in known]
+    mine     = {tbl for _, tbl in sheets}
+    selected = [e for e in asked if e in mine]
     unknown  = [e for e in asked if e not in known]
 
     if progress:
@@ -590,10 +627,17 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
     fmt = report_excel.make_formats(wb)
     used: set = set()
 
+    # Each worksheet closes with the export's own IST time; the stamp is shared
+    # across a two-room export so both files agree.
+    under_table = generated_stamp or generated_line()
+
     report = {
         "layout": "inverter",
         "sheets": [], "errors": [], "truncated": [],
         "unknown_equipment": unknown,
+        "room": room or "", "group": room or "",
+        "skipped_rooms": list(skipped_rooms or []),
+        "generated_line": under_table,
         "generated_at": generated_at.isoformat(timespec="seconds"),
     }
     if unknown:
@@ -605,7 +649,7 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
 
     all_quality: List[dict] = []
 
-    for idx, (sheet_name, table) in enumerate(site.INVERTER_SHEETS):
+    for idx, (sheet_name, table) in enumerate(sheets):
         is_selected = table in selected
         got     = fetched.get(table) or {}
         result  = got.get("result") or {}
@@ -636,21 +680,23 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
         if quality:
             all_quality.append(quality)
 
-        # The worksheet's metadata block: these seven fields and nothing else.
+        # The worksheet's metadata block: these three fields and nothing else.
         #
-        # Plant and Location are deliberately absent — the plant is already named
-        # in the title at A1, so repeating it here was duplication. Record counts
-        # and the duplicate statistics are absent too: they are not part of the
-        # report an engineer reads, and they still travel in full in the API
-        # response (`quality`, per sheet and in total), which is what the frontend
-        # reports and what the stored report index records. Nothing is merely
-        # hidden; these rows are never written.
+        # Equipment is the CONTROL ROOM alone - "ICR1", never "ICR1_INVERTER1" -
+        # because which inverter it is, is the tab's job. The plant, the interval
+        # and the dates are in the three header rows above. Record counts and the
+        # duplicate statistics travel in the API response (`quality`, per sheet
+        # and in total), which is what the frontend reports and what the stored
+        # report index records; they are never written here.
         #
         # `report_excel.write_report_sheet` derives the header row from the length
         # of this list, so shortening it moves the table up rather than leaving a
         # gap.
-        meta_fields = _meta_block("Inverter", table, req, interval_label,
-                                  agg_label, generated_at)
+        meta_fields = [
+            ("Equipment",       room or site.INVERTER_ROOM_OF.get(table) or table),
+            ("Equipment Group", "INVERTER"),
+            ("Aggregation",     agg_label),
+        ]
 
         message = (INVERTER_NO_RECORDS if is_selected else INVERTER_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
@@ -660,6 +706,7 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
             _header(f"{sheet_name} — Inverter Data Report", "Inverter",
                     meta_fields, req, interval_label),
             columns, rows, units.header_of, nodata_message=message,
+            under_table=under_table,
         )
         report["sheets"].append({
             "name": sheet_name, "equipment": table, "selected": is_selected,
@@ -668,7 +715,7 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
             "quality": quality,
         })
         if progress:
-            progress(74 + int((idx + 1) / len(site.INVERTER_SHEETS) * 24),
+            progress(74 + int((idx + 1) / max(len(sheets), 1) * 24),
                      f"Wrote {sheet_name} ({len(rows):,} records)")
 
     wb.close()
@@ -676,7 +723,11 @@ def build_inverters(req, progress: Optional[Callable[[int, str], None]] = None):
 
     report["quality"] = data_quality.combine(all_quality) if all_quality else None
     report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
-    filename = f"Meenakshi_Inverter_Report_{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx"
+    # A per-room export writes both files in the same second, so the room goes
+    # in the name - and it tells the reader which ICR the workbook holds.
+    room_part = f"_{_safe_name(room)}" if room else ""
+    filename = (f"Meenakshi_Inverter{room_part}_Report_"
+                f"{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx")
 
     logger.info("Inverter workbook | sheets=%s | %d bytes | %.0f ms",
                 {s["name"]: s["records"] for s in report["sheets"]},

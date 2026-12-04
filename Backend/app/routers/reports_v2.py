@@ -708,7 +708,7 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
 
     if eq_type == "Inverter":
         _require_known({tbl for _, tbl in site.INVERTER_SHEETS}, "four inverters")
-        built = [workbook_layouts.build_inverters(req)]
+        built = workbook_layouts.build_inverters(req)
     elif eq_type == "SMB":
         _require_known(set(EQUIPMENT_REGISTRY["SMB"].get("tables") or []),
                        "combiner boxes")

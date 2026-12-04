@@ -92,6 +92,29 @@ INVERTER_SHEETS: List[tuple] = [
 INVERTER_SHEET_OF: Dict[str, str] = {tbl: sheet for sheet, tbl in INVERTER_SHEETS}
 
 
+def _inverter_rooms() -> List[tuple]:
+    """[(room, [(worksheet name, table)])] - the inverters of each control room.
+
+    Derived from INVERTER_SHEETS by splitting each name at its room prefix, so
+    the two stay in step: "ICR1_Inverter_1" is ICR1's "Inverter_1". An inverter
+    export writes one workbook per room, so a tab is named for the inverter
+    alone and the two rooms' sheets can never collide.
+    """
+    rooms: Dict[str, List[tuple]] = {}
+    for sheet, tbl in INVERTER_SHEETS:
+        room, _, short = sheet.partition("_")
+        rooms.setdefault(room, []).append((short or sheet, tbl))
+    return list(rooms.items())
+
+
+INVERTER_ROOMS: List[tuple] = _inverter_rooms()
+
+# table -> the control room that holds it
+INVERTER_ROOM_OF: Dict[str, str] = {
+    tbl: room for room, pairs in INVERTER_ROOMS for _, tbl in pairs
+}
+
+
 # ── Combiner box (SMB) report sheet names ────────────────────────────────────
 # The SMB report carries one worksheet per box, named for the whole hierarchy so
 # a sheet cannot be mistaken for a box on another inverter:
