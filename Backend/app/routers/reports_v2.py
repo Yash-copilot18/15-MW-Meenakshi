@@ -721,7 +721,7 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
         _require_known(set(site.groups_for(eq_type))
                        | {t for pairs in site.BAYS[eq_type].values() for _, t in pairs},
                        "control rooms")
-        built = [workbook_layouts.build_bays(req)]
+        built = workbook_layouts.build_bays(req)
     else:
         built = [workbook_layouts.build(req, bool(req.include_all_types))]
 

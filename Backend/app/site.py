@@ -243,28 +243,20 @@ def is_group(equipment_type: str, identifier: str) -> bool:
 def bay_sheets(equipment_type: str, groups: List[str]) -> List[tuple]:
     """[(worksheet name, table)] for the selected rooms, in bay order.
 
-    A worksheet is named for its own equipment - OG_MFM, OG_VCB, IC1_RELAY -
-    because that is what the tab has to identify; which room it belongs to is in
-    the sheet's own Equipment row.
+    A worksheet is named for its own equipment - ACDB, OG_MFM, OG_VCB,
+    IC1_RELAY - because that is what the tab has to identify; which room it
+    belongs to is in the sheet's own Equipment row.
 
-    MFM prefixes EVERY tab with its room — ICR1_OG_MFM, ICR2_ICOG_VCB — so the
-    tab strip says which room each sheet belongs to without opening it. Naming
-    only the equipment left ICR1's and ICR2's sheets interleaved by name with no
-    marker between them, which reads as one undifferentiated set even though the
-    data was never mixed.
-
-    Every other bay type prefixes only a name that two selected rooms both use,
-    and then both of them, because Excel cannot hold two sheets of one name. For
-    IDT both rooms call it IDT, so one room gives "IDT" and both give
-    ICR1_IDT/ICR2_IDT.
+    A name is prefixed with its room ONLY when two selected rooms both use it,
+    and then for both of them, because Excel cannot hold two sheets of one
+    name. For IDT both rooms call it IDT, so one room gives "IDT" and both give
+    ICR1_IDT/ICR2_IDT. MFM never reaches that case: its export writes one
+    workbook per control room, so each workbook's names are the short ones and
+    ICR1's and ICR2's data cannot be mixed in a single file.
     """
     bays = BAYS.get(equipment_type) or {}
     wanted = {str(x).upper() for x in (groups or [])}
     chosen = [g for g in bays if g in wanted]
-
-    if equipment_type == "MFM":
-        return [(f"{room}_{sheet}", table)
-                for room in chosen for sheet, table in bays[room]]
 
     seen: Dict[str, int] = {}
     for room in chosen:
@@ -328,10 +320,9 @@ def is_mfm_group(identifier: str) -> bool:
 def mfm_bay_sheets(groups: List[str]) -> List[tuple]:
     """[(worksheet name, table)] for the selected control rooms, in bay order.
 
-    One room selected gives that bay's own short names - ACDB, INC1_MFM,
-    OG_VCB and so on. With both selected the names would collide, so each is
-    prefixed with its room; the sheet still says which equipment it is, and no
-    two sheets can be confused.
+    Each room gives that bay's own short names - ACDB, INC1_MFM, OG_VCB and so
+    on - because an MFM export writes one workbook per room and so can never
+    put two rooms' sheets in one file.
     """
     return bay_sheets("MFM", groups)
 

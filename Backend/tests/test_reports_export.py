@@ -477,69 +477,76 @@ def test_live():
         check("a room expands to its own tables",
               site.expand_mfm(["ICR1"]), [t for _, t in site.MFM_BAYS["ICR1"]])
 
-        # A tab is named for its own equipment. Only a name two selected rooms
-        # both use is prefixed, because Excel cannot hold two sheets of one name
-        # — across the two bays that is ACDB alone.
+        # A tab is named for its own equipment ALONE - ACDB, INC1_MFM, ICOG_VCB
+        # - because an MFM export writes one workbook per control room, so two
+        # rooms' sheets are never in one file and cannot collide.
         both = site.mfm_bay_sheets(["ICR1", "ICR2"])
         check("both rooms give 18 worksheets", len(both), 18)
-        check("and every name is unique", len({n for n, _ in both}), 18)
-        # EVERY MFM tab carries its room, whether one is selected or both, so
-        # the tab strip alone says which room a sheet belongs to.
-        check("one room still prefixes every tab",
-              [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:2],
-              ["ICR1_ACDB", "ICR1_INC1_MFM"])
-        check("every tab of both rooms is prefixed",
-              [n for n, _ in both if not n.startswith(("ICR1_", "ICR2_"))], [])
-        check("thirteen ICR1 tabs then five ICR2 tabs",
-              [sum(1 for n, _ in both if n.startswith("ICR1_")),
-               sum(1 for n, _ in both if n.startswith("ICR2_"))], [13, 5])
-        # The tab's room must be the room that owns its table — a label alone
-        # would not keep the data apart.
-        check("each tab's room matches the table behind it",
-              [n for n, t in both if site.room_of("MFM", t) != n.split("_")[0]], [])
+        check("one room gives its own short names",
+              [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:4],
+              ["ACDB", "INC1_MFM", "INC2_MFM", "OG_MFM"])
+        check("ICR2's names are its own equipment too",
+              [n for n, _ in site.mfm_bay_sheets(["ICR2"])],
+              ["ACDB", "ICOG_MFM", "ICOG_ANNUNCIATOR", "ICOG_RELAY", "ICOG_VCB"])
+        check("no tab carries an ICR prefix",
+              [n for n, _ in site.mfm_bay_sheets(["ICR1"])
+               + site.mfm_bay_sheets(["ICR2"]) if n.startswith("ICR")], [])
         check("every name is inside Excel's 31-char limit",
               max(len(n) for n, _ in both) <= 31, True)
 
-        # The Equipment row names the control room, not the table: a sheet reads
-        # "ICR1", never "ICR1_OG_VCB". Which equipment it is, is the tab.
+        # Both rooms selected: TWO workbooks, each holding one room, each
+        # worksheet naming its own equipment and its own room's identifier.
         mboth = ReportDataRequest(
             equipment_type="MFM", equipment_id="ICR1", equipment_ids=["ICR1", "ICR2"],
             tags=["AVERAGE_LINE_VOLTAGE"], from_datetime="2026-11-13T10:00:00",
             to_datetime="2026-11-13T11:00:00", interval="hourly",
             agg_function="avg", page=1, page_size=10000)
-        mdata2, _, mrep2 = w4.build_bays(mboth)
+        mbuilt = w4.build_bays(mboth)
+        check("two rooms give two workbooks", len(mbuilt), 2)
+        check("each filename names its room",
+              [f.split("_Report_")[0] for _, f, _ in mbuilt],
+              ["Meenakshi_MFM_ICR1", "Meenakshi_MFM_ICR2"])
+        check("thirteen sheets then five", [len(r["sheets"]) for _, _, r in mbuilt], [13, 5])
+        check("every sheet reads a table of its own room",
+              [(r["rooms"][0], x["equipment"]) for _, _, r in mbuilt
+               for x in r["sheets"]
+               if site.room_of("MFM", x["equipment"]) != r["rooms"][0]], [])
         try:
             from openpyxl import load_workbook as _lw3
             import io as _io3
-            mwb2 = _lw3(_io3.BytesIO(mdata2))
-            rooms, groups = set(), set()
-            for n in mwb2.sheetnames:
-                ws2 = mwb2[n]
-                h2 = int(ws2.freeze_panes[1:]) - 1
-                meta2 = {ws2.cell(r, 1).value: ws2.cell(r, 2).value
-                         for r in range(report_excel.DATE_ROW + 2, h2)
-                         if ws2.cell(r, 1).value}
-                groups.add(meta2.get("Equipment Group"))
-                rooms.add(n.split("_")[0])
-            # The control room is the tab's own prefix now that the Equipment
-            # metadata row is gone; the group row still says which report it is.
-            check("every sheet belongs to a control room", sorted(rooms), ["ICR1", "ICR2"])
-            check("and the group is MFM throughout", groups, {"MFM"})
-            # No sheet may carry a row from the other room — checked against the
-            # Equipment COLUMN of every data row, not the sheet's name.
-            strays = []
-            for n in mwb2.sheetnames:
-                ws3 = mwb2[n]
-                h3 = int(ws3.freeze_panes[1:]) - 1
-                heads3 = [c.value for c in ws3[h3]]
-                ei3 = heads3.index("Equipment")
-                room3 = n.split("_")[0]
-                for row3 in ws3.iter_rows(min_row=h3 + 1, values_only=True):
-                    v3 = row3[ei3]
-                    if isinstance(v3, str) and v3.startswith("ICR") and not v3.startswith(room3):
-                        strays.append((n, v3))
-                        break
-            check("no sheet holds a row from the other control room", strays, [])
+            magg = intervals.agg_label(mboth.interval, mboth.agg_function).upper()
+            seen_meta, stamp_counts, firsts, equip_cols = [], [], set(), []
+            for mdata2, _, mrep2 in mbuilt:
+                room = mrep2["rooms"][0]
+                mwb2 = _lw3(_io3.BytesIO(mdata2))
+                check(f"{room}: tabs name the equipment alone",
+                      mwb2.sheetnames,
+                      [n for n, _ in site.mfm_bay_sheets([room])])
+                for n in mwb2.sheetnames:
+                    ws2 = mwb2[n]
+                    h2 = int(ws2.freeze_panes[1:]) - 1
+                    seen_meta.append([(ws2.cell(r, 1).value, ws2.cell(r, 2).value)
+                                      for r in range(report_excel.DATE_ROW + 2, h2)
+                                      if ws2.cell(r, 1).value])
+                    heads2 = [c.value for c in ws2[h2] if c.value]
+                    firsts.add(heads2[0])
+                    equip_cols += [h for h in heads2 if h == "Equipment"]
+                    stamp_counts.append(sum(
+                        1 for row in ws2.iter_rows(min_row=h2 + 1, max_col=1, values_only=True)
+                        if isinstance(row[0], str)
+                        and row[0].startswith("Generated Date & Time:")))
+            # Equipment is the ROOM alone and comes first, then the group, then
+            # the aggregation actually selected - three rows, nothing else.
+            check("every sheet's metadata is room, group, aggregation",
+                  sorted({tuple(m) for m in seen_meta}),
+                  [(("Equipment", "ICR1"), ("Equipment Group", "MFM"),
+                    ("Aggregation", magg)),
+                   (("Equipment", "ICR2"), ("Equipment Group", "MFM"),
+                    ("Aggregation", magg))])
+            check("Timestamp leads every measurement table",
+                  firsts, {"Timestamp (DD/MM/YYYY HH:MM:SS)"})
+            check("no sheet carries an Equipment column", equip_cols, [])
+            check("one generation stamp per sheet", set(stamp_counts), {1})
         except ImportError:
             skip("mfm equipment row", "openpyxl not installed")
 
@@ -549,7 +556,7 @@ def test_live():
             tags=["IDT_OTI"], from_datetime="2026-11-13T10:00:00",
             to_datetime="2026-11-13T11:00:00", interval="hourly",
             agg_function="avg", page=1, page_size=10000)
-        _, _, irep3 = w4.build_bays(iwb_req)
+        [(_, _, irep3)] = w4.build_bays(iwb_req)
         check("IDT still names its tables",
               [x["equipment"] for x in irep3["sheets"]], ["ICR1_IDT", "ICR2_IDT"])
 
@@ -570,8 +577,9 @@ def test_live():
             tags=["AVERAGE_LINE_VOLTAGE"], from_datetime="2026-11-13T10:00:00",
             to_datetime="2026-11-13T12:00:00", interval="hourly",
             agg_function="avg", page=1, page_size=10000)
-        bdata, bfilename, breport = w4.build_bays(breq)
-        check("mfm filename", bfilename.startswith("Meenakshi_MFM_Report_")
+        [(bdata, bfilename, breport)] = w4.build_bays(breq)
+        check("mfm filename names the room",
+              bfilename.startswith("Meenakshi_MFM_ICR1_Report_")
               and bfilename.endswith(".xlsx"), True)
         check("thirteen worksheets for ICR1", len(breport["sheets"]), 13)
         check("MFM only — no category sheet",
@@ -579,26 +587,25 @@ def test_live():
         check("each worksheet reads its own table",
               [x["equipment"] for x in breport["sheets"]],
               [t for _, t in site.MFM_BAYS["ICR1"]])
-        check("and its tab carries the room",
+        check("and its tab names the equipment alone",
               [x["name"] for x in breport["sheets"]],
-              [f"ICR1_{n}" for n, _ in site.MFM_BAYS["ICR1"]])
+              [n for n, _ in site.MFM_BAYS["ICR1"]])
         # No tag selection: a sheet shows everything its equipment measures, and a
         # relay's six contacts are not a meter's thirty-two channels.
         cols = {x["name"]: set(x["columns"]) - {"_equipment"} for x in breport["sheets"]}
         check("the outgoing meter carries its full channel set",
-              len(cols["ICR1_OG_MFM"]) >= 30, True)
-        check("a relay carries only its own contacts", len(cols["ICR1_IC1_RELAY"]), 6)
-        check("a breaker carries only its own contacts", len(cols["ICR1_IC1_VCB"]), 9)
+              len(cols["OG_MFM"]) >= 30, True)
+        check("a relay carries only its own contacts", len(cols["IC1_RELAY"]), 6)
+        check("a breaker carries only its own contacts", len(cols["IC1_VCB"]), 9)
         check("a meter's channels are not on a relay sheet",
-              "AVERAGE_LINE_VOLTAGE" in cols["ICR1_IC1_RELAY"], False)
+              "AVERAGE_LINE_VOLTAGE" in cols["IC1_RELAY"], False)
 
         try:
             from openpyxl import load_workbook as _lw2
             import io as _io2
             bwb = _lw2(_io2.BytesIO(bdata), read_only=True)
             check("the workbook opens with those thirteen sheets, in order",
-                  bwb.sheetnames,
-                  [f"ICR1_{n}" for n, _ in site.MFM_BAYS["ICR1"]])
+                  bwb.sheetnames, [n for n, _ in site.MFM_BAYS["ICR1"]])
         except ImportError:
             skip("mfm workbook read-back", "openpyxl not installed")
 
@@ -625,7 +632,7 @@ def test_live():
             tags=["IDT_OTI"], from_datetime="2026-11-13T10:00:00",
             to_datetime="2026-11-13T12:00:00", interval="hourly",
             agg_function="avg", page=1, page_size=10000)
-        idt_data, ifilename2, ireport2 = w4.build_bays(ireq2)
+        [(idt_data, ifilename2, ireport2)] = w4.build_bays(ireq2)
         check("idt filename", ifilename2.startswith("Meenakshi_IDT_Report_"), True)
         check("two worksheets, one per transformer", len(ireport2["sheets"]), 2)
         check("IDT only — no other category sheet",

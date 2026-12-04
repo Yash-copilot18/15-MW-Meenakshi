@@ -696,27 +696,13 @@ BAY_NO_RECORDS   = ("No data available — {sheet} returned no records for "
                     "{frm} to {to}.")
 
 
-def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
-    """One workbook, one worksheet per item of the selected control rooms.
+def _rooms_asked(req, eq_type: str):
+    """(rooms, unknown) for this request.
 
-    Serves every equipment type whose picker offers rooms (MFM, IDT). Returns
-    (bytes, filename, report).
+    An identifier that is a bay TABLE rather than a room is mapped back to the
+    room that owns it, so a saved report naming a meter directly still produces
+    that meter's bay. Nothing selected means the whole plant.
     """
-    import io
-
-    t0 = time.perf_counter()
-    from_dt  = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
-    to_dt    = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
-    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
-    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
-    interval_label = intervals.interval_label(req.interval)
-    agg_label      = intervals.agg_label(req.interval, req.agg_function)
-    generated_at   = datetime.now()
-
-    # The rooms asked for. An identifier that is a bay TABLE rather than a room
-    # is mapped back to the room that owns it, so a saved report naming a meter
-    # directly still produces that meter's bay.
-    eq_type = (req.equipment_type or "").strip()
     asked = [e for e in (req.equipment_ids or [req.equipment_id]) if e and str(e).strip()]
     rooms, unknown = [], []
     for ident in asked:
@@ -728,6 +714,57 @@ def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
             rooms.append(room)
     if not rooms and not unknown:
         rooms = site.groups_for(eq_type)
+    return rooms, unknown
+
+
+def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
+    """The workbooks for a bay report. Returns [(bytes, filename, report)].
+
+    MFM gets ONE WORKBOOK PER CONTROL ROOM, so a worksheet tab can be named for
+    its equipment alone - ACDB, INC1_MFM, ICOG_VCB - without ICR1's and ICR2's
+    sheets colliding or reading as one undifferentiated set. Two rooms selected
+    therefore give two files, and neither can hold the other's data.
+
+    Every other bay type (IDT) keeps its single workbook, unchanged.
+    """
+    eq_type = (req.equipment_type or "").strip()
+    rooms, unknown = _rooms_asked(req, eq_type)
+    if eq_type != "MFM" or len(rooms) < 2:
+        return [_build_bay_workbook(req, eq_type, rooms, unknown, progress=progress)]
+
+    # One stamp for the whole export, so both files say when the export ran
+    # rather than when each workbook happened to finish.
+    stamp = generated_line()
+    out, n = [], len(rooms)
+    for i, room in enumerate(rooms):
+        def step(pct: int, msg: str, i=i, room=room) -> None:
+            if progress:
+                progress(int((i + pct / 100) / n * 100), f"{room}: {msg}")
+        out.append(_build_bay_workbook(
+            req, eq_type, [room], unknown if i == 0 else [],
+            generated_stamp=stamp, progress=step))
+    return out
+
+
+def _build_bay_workbook(req, eq_type: str, rooms, unknown,
+                        generated_stamp: Optional[str] = None,
+                        progress: Optional[Callable[[int, str], None]] = None):
+    """One workbook for the given rooms. Returns (bytes, filename, report)."""
+    import io
+
+    t0 = time.perf_counter()
+    from_dt  = req.from_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    to_dt    = req.to_datetime.strftime("%Y-%m-%d %H:%M:%S")
+    interval = req.interval.value if hasattr(req.interval, "value") else str(req.interval)
+    agg      = req.agg_function.value if hasattr(req.agg_function, "value") else str(req.agg_function)
+    interval_label = intervals.interval_label(req.interval)
+    agg_label      = intervals.agg_label(req.interval, req.agg_function)
+    generated_at   = datetime.now()
+
+    is_mfm       = eq_type == "MFM"
+    # MFM closes each worksheet with the export's own IST time; the stamp is
+    # shared across a two-room export so both files agree.
+    under_table  = (generated_stamp or generated_line()) if is_mfm else ""
 
     all_sheets = site.bay_sheets(eq_type, rooms)
     selected   = [t for _, t in all_sheets]
@@ -810,25 +847,36 @@ def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
             report["errors"].append({"sheet": sheet_name, "equipment": table,
                                      "error": got["error"]})
 
-        columns = ["timestamp", "_equipment"]
+        # MFM drops the Equipment column: the tab names the equipment and the
+        # metadata block names its control room, so repeating the identifier on
+        # every one of 866 rows told the reader nothing new. Timestamp leads.
+        columns = ["timestamp"] if is_mfm else ["timestamp", "_equipment"]
         for col in (result.get("columns") or []):
             if col != "timestamp" and col not in columns:
                 columns.append(col)
-        if len(columns) == 2:
+        if len(columns) == (1 if is_mfm else 2):
             # This equipment's own columns, in schema order. No tag selection is
             # offered for an MFM report, so a sheet with no rows still shows
             # everything that equipment measures.
             columns += list(own_columns.get(table) or ())
-        rows = [{"_equipment": table, **r} for r in rows]
+        if not is_mfm:
+            rows = [{"_equipment": table, **r} for r in rows]
 
         if quality:
             all_quality.append(quality)
 
-        # MFM names the control room here; every other bay type keeps naming its
-        # table, so IDT's sheets are unchanged.
-        equipment_label = (sheet_room.get(table) or table) if eq_type == "MFM" else table
-        meta_fields = _meta_block(eq_type, equipment_label, req, interval_label,
-                                  agg_label, generated_at)
+        if is_mfm:
+            # Equipment is the CONTROL ROOM alone - "ICR1", never
+            # "ICR1_INCOMER1_MFM" - read from the bay mapping for this
+            # worksheet's own table, and it comes first.
+            meta_fields = [
+                ("Equipment",       sheet_room.get(table) or table),
+                ("Equipment Group", eq_type),
+                ("Aggregation",     agg_label),
+            ]
+        else:
+            meta_fields = _meta_block(eq_type, table, req, interval_label,
+                                      agg_label, generated_at)
 
         message = (BAY_NO_RECORDS if is_selected else BAY_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))
@@ -838,6 +886,7 @@ def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
             _header(f"{sheet_name} — {eq_type} Data Report", eq_type,
                     meta_fields, req, interval_label),
             columns, rows, units.header_of, nodata_message=message,
+            under_table=under_table,
         )
         report["sheets"].append({
             "name": sheet_name, "equipment": table, "selected": is_selected,
@@ -854,10 +903,14 @@ def build_bays(req, progress: Optional[Callable[[int, str], None]] = None):
 
     report["quality"] = data_quality.combine(all_quality) if all_quality else None
     report["row_budget_per_sheet"] = SHEET_ROW_BUDGET
-    filename = (f"Meenakshi_{_safe_name(eq_type)}_Report_"
+    # A per-room MFM export writes more than one file in the same second, so
+    # the room goes in the name - and it tells the reader which ICR it holds.
+    room_part = f"_{_safe_name(rooms[0])}" if is_mfm and len(rooms) == 1 else ""
+    filename = (f"Meenakshi_{_safe_name(eq_type)}{room_part}_Report_"
                 f"{generated_at.strftime('%Y-%m-%d_%H-%M-%S')}.xlsx")
 
     report["rooms"] = rooms
+    report["group"] = rooms[0] if is_mfm and len(rooms) == 1 else ""
     logger.info("%s workbook | rooms=%s | sheets=%d | filled=%d | rows=%d | %d bytes | %.0f ms",
                 eq_type, rooms, len(report["sheets"]),
                 sum(1 for s in report["sheets"] if s["records"]),
