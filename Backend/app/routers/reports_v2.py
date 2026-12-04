@@ -712,9 +712,9 @@ def export_workbook(req: ReportDataRequest, db: Session = Depends(get_db)):
     elif eq_type == "SMB":
         _require_known(set(EQUIPMENT_REGISTRY["SMB"].get("tables") or []),
                        "combiner boxes")
-        # ONE workbook, four worksheets — one per inverter, each holding that
-        # inverter's selected combiner boxes.
-        built = [workbook_layouts.build_smbs(req)]
+        # ONE workbook per inverter, each with one worksheet per combiner box
+        # (SMB1 … SMB17 / SMB13). Four workbooks when the whole plant is picked.
+        built = workbook_layouts.build_smbs(req)
     elif site.is_grouped_type(eq_type):
         # The identifier is a control room, so the check is against those (a bay
         # table is still accepted and maps back to the room that owns it).
