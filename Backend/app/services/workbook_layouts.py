@@ -458,11 +458,11 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
             report_excel.write_report_sheet(
                 wb, fmt, report_excel.safe_sheet_name(sheet_name, used),
                 _header(f"{table} — Combiner Box Data Report", "SMB",
-                        # Three fields here, not the usual two: the inverter the
-                        # box hangs off is named nowhere else on the sheet now
-                        # that the Equipment column is gone.
-                        [("Equipment Group", "SMB"),
-                         ("Equipment",       inverter),
+                        # Equipment is the CONTROL ROOM alone - "ICR1", never
+                        # "ICR1_INVERTER1" - and comes first. Which inverter's
+                        # boxes these are is in the workbook's own filename.
+                        [("Equipment",       inverter.split("_")[0]),
+                         ("Equipment Group", "SMB"),
                          ("Aggregation",     agg_label)],
                         req, interval_label),
                 columns, rows, units.header_of,
@@ -501,7 +501,8 @@ def build_smbs(req, progress: Optional[Callable[[int, str], None]] = None):
         report_excel.write_report_sheet(
             wb, fmt, "SMB",
             _header("Combiner Box Data Report", "SMB",
-                    _meta_block("SMB", "", req, interval_label, agg_label, generated_at),
+                    [("Equipment", ""), ("Equipment Group", "SMB"),
+                     ("Aggregation", agg_label)],
                     req, interval_label),
             ["timestamp"], [], units.header_of,
             nodata_message=SMB_NOT_SELECTED.format(sheet="SMB"),
@@ -812,10 +813,14 @@ def _build_bay_workbook(req, eq_type: str, rooms, unknown,
     agg_label      = intervals.agg_label(req.interval, req.agg_function)
     generated_at   = datetime.now()
 
+    # Only MFM splits into one workbook per room; IDT keeps its single file,
+    # where ICR1_IDT and ICR2_IDT are already separate worksheets. Everything
+    # else below - the metadata, the dropped Equipment column, the stamp - is
+    # the same for every bay type.
     is_mfm       = eq_type == "MFM"
-    # MFM closes each worksheet with the export's own IST time; the stamp is
-    # shared across a two-room export so both files agree.
-    under_table  = (generated_stamp or generated_line()) if is_mfm else ""
+    # Each worksheet closes with the export's own IST time; the stamp is shared
+    # across a two-room export so both files agree.
+    under_table  = generated_stamp or generated_line()
 
     all_sheets = site.bay_sheets(eq_type, rooms)
     selected   = [t for _, t in all_sheets]
@@ -898,36 +903,30 @@ def _build_bay_workbook(req, eq_type: str, rooms, unknown,
             report["errors"].append({"sheet": sheet_name, "equipment": table,
                                      "error": got["error"]})
 
-        # MFM drops the Equipment column: the tab names the equipment and the
-        # metadata block names its control room, so repeating the identifier on
-        # every one of 866 rows told the reader nothing new. Timestamp leads.
-        columns = ["timestamp"] if is_mfm else ["timestamp", "_equipment"]
+        # No Equipment column: the tab names the equipment and the metadata
+        # block names its control room, so repeating the identifier on every
+        # one of 866 rows told the reader nothing new. Timestamp leads.
+        columns = ["timestamp"]
         for col in (result.get("columns") or []):
             if col != "timestamp" and col not in columns:
                 columns.append(col)
-        if len(columns) == (1 if is_mfm else 2):
+        if len(columns) == 1:
             # This equipment's own columns, in schema order. No tag selection is
-            # offered for an MFM report, so a sheet with no rows still shows
+            # offered for a bay report, so a sheet with no rows still shows
             # everything that equipment measures.
             columns += list(own_columns.get(table) or ())
-        if not is_mfm:
-            rows = [{"_equipment": table, **r} for r in rows]
 
         if quality:
             all_quality.append(quality)
 
-        if is_mfm:
-            # Equipment is the CONTROL ROOM alone - "ICR1", never
-            # "ICR1_INCOMER1_MFM" - read from the bay mapping for this
-            # worksheet's own table, and it comes first.
-            meta_fields = [
-                ("Equipment",       sheet_room.get(table) or table),
-                ("Equipment Group", eq_type),
-                ("Aggregation",     agg_label),
-            ]
-        else:
-            meta_fields = _meta_block(eq_type, table, req, interval_label,
-                                      agg_label, generated_at)
+        # Equipment is the CONTROL ROOM alone - "ICR1", never
+        # "ICR1_INCOMER1_MFM" or "ICR1_IDT" - read from the bay mapping for
+        # this worksheet's own table, and it comes first.
+        meta_fields = [
+            ("Equipment",       sheet_room.get(table) or table),
+            ("Equipment Group", eq_type.upper()),
+            ("Aggregation",     agg_label),
+        ]
 
         message = (BAY_NO_RECORDS if is_selected else BAY_NOT_SELECTED).format(
             sheet=sheet_name, frm=_fmt_dt(req.from_datetime), to=_fmt_dt(req.to_datetime))

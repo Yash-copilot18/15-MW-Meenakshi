@@ -705,6 +705,44 @@ def test_live():
         check("both transformers returned rows",
               all(x["records"] > 0 for x in ireport2["sheets"]), True)
 
+        # IDT now reads like every other export: the control room alone in the
+        # Equipment row, Timestamp leading the table, and the IST stamp under it.
+        try:
+            from openpyxl import load_workbook as _lw4
+            import io as _io4, re as _re4
+            dwb = _lw4(_io4.BytesIO(idt_data))
+            iagg = intervals.agg_label(ireq2.interval, ireq2.agg_function).upper()
+            check("the two transformers keep their own worksheets",
+                  dwb.sheetnames, ["ICR1_IDT", "ICR2_IDT"])
+            for n in dwb.sheetnames:
+                dws = dwb[n]
+                dh = int(dws.freeze_panes[1:]) - 1
+                dmeta = [(dws.cell(r, 1).value, dws.cell(r, 2).value)
+                         for r in range(report_excel.DATE_ROW + 2, dh)
+                         if dws.cell(r, 1).value]
+                check(f"{n}: its control room, group, aggregation",
+                      dmeta, [("Equipment", n.split("_")[0]),
+                              ("Equipment Group", "IDT"), ("Aggregation", iagg)])
+                dhead = [c.value for c in dws[dh] if c.value]
+                check(f"{n}: Timestamp leads the table",
+                      dhead[0], "Timestamp (DD/MM/YYYY HH:MM:SS)")
+                check(f"{n}: no Equipment column", "Equipment" in dhead, False)
+                check(f"{n}: the four temperature indicators are all there",
+                      len(dhead) - 1, 4)
+                dlast = max((c.row for c in dws["A"] if c.value is not None), default=0)
+                check(f"{n}: the IST stamp closes the sheet",
+                      bool(_re4.fullmatch(r"Generated Date & Time: \d{2}/\d{2}/\d{4} "
+                                          r"\d{2}:\d{2}:\d{2}",
+                                          str(dws.cell(dlast, 1).value or ""))), True)
+                check(f"{n}: one blank row above it",
+                      dws.cell(dlast - 1, 1).value in (None, ""), True)
+                check(f"{n}: exactly one stamp",
+                      sum(1 for r in range(dh + 1, dlast + 1)
+                          if str(dws.cell(r, 1).value or "")
+                          .startswith("Generated Date & Time:")), 1)
+        except ImportError:
+            skip("idt workbook read-back", "openpyxl not installed")
+
         # ── Intervals ─────────────────────────────────────────────────────────
         from app.services import intervals as iv
         from app.repositories.reports_repository import ReportsRepository
@@ -949,15 +987,18 @@ def test_live():
             check("Timestamp is the first measurement column",
                   _head[0], "Timestamp (DD/MM/YYYY HH:MM:SS)")
             check("no Equipment column in the table", "Equipment" in _head, False)
-            # Three metadata fields now: the inverter is named there instead.
+            # Three metadata fields, Equipment first and the CONTROL ROOM
+            # alone - which inverter's boxes these are is in the filename.
             _meta = [(_ws.cell(r, 1).value, _ws.cell(r, 2).value)
                      for r in range(report_excel.DATE_ROW + 2, _h)
                      if _ws.cell(r, 1).value]
-            check("metadata names its inverter",
-                  _meta, [("Equipment Group", "SMB"),
-                          ("Equipment", site.smb_parent(sheets[0][1])),
+            check("metadata names its control room, Equipment first",
+                  _meta, [("Equipment", site.smb_parent(sheets[0][1]).split("_")[0]),
+                          ("Equipment Group", "SMB"),
                           ("Aggregation",
                            intervals.agg_label(sreq.interval, sreq.agg_function).upper())])
+            check("and never the full inverter identifier",
+                  [v for k, v in _meta if k == "Equipment" and "_" in str(v)], [])
             # The generation stamp sits under the data, one blank row below it,
             # and nowhere else on the sheet.
             _rows = [r for r in _ws.iter_rows(min_row=_h + 1, values_only=True)
