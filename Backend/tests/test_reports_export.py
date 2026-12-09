@@ -11,10 +11,12 @@ ACE15MW and are skipped with a message when it cannot be reached, so the file is
 still useful without a database.
 """
 
+import io
 import os
 import re
 import sys
 import tempfile
+import zipfile
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -44,6 +46,50 @@ def plant_line(ws):
             for r in range(1, report_excel.LOGO_ROWS + 1)
             for c in range(1, (ws.max_column or 1) + 1)
             if isinstance(ws.cell(r, c).value, str) and ws.cell(r, c).value.strip()]
+
+_EMU_PER_PX = 9525.0
+
+
+def _sheet_images(blob):
+    """{worksheet: [{file, x, y, w, h}]} straight out of a workbook's drawing XML.
+
+    This is the geometry Excel itself draws from: the picture's own offset and
+    extent in EMUs, 9,525 to the 96-DPI pixel. The zip renames the media
+    image1.png / image2.png, so each mark is identified by the `descr`
+    attribute, which keeps the file it was inserted from.
+    """
+    z = zipfile.ZipFile(io.BytesIO(blob))
+    book = z.read("xl/workbook.xml").decode("utf-8")
+    rels = dict(re.findall(r'Id="(rId\d+)"[^>]*Target="([^"]+)"',
+                           z.read("xl/_rels/workbook.xml.rels").decode("utf-8")))
+    out = {}
+    for name, rid in re.findall(r'<sheet name="([^"]+)"[^>]*r:id="(rId\d+)"', book):
+        path = "xl/" + rels[rid].lstrip("/")
+        srel = path.replace("worksheets/", "worksheets/_rels/") + ".rels"
+        drel = (dict(re.findall(r'Id="(rId\d+)"[^>]*Target="([^"]+)"',
+                                z.read(srel).decode("utf-8")))
+                if srel in z.namelist() else {})
+        ref = re.search(r'<drawing r:id="(rId\d+)"', z.read(path).decode("utf-8"))
+        found = []
+        if ref and ref.group(1) in drel:
+            dpath = os.path.normpath(
+                os.path.join("xl/worksheets", drel[ref.group(1)])).replace("\\", "/")
+            for pic in re.findall(r"<xdr:pic>.*?</xdr:pic>",
+                                  z.read(dpath).decode("utf-8"), re.S):
+                who = re.search(r'descr="([^"]+)"', pic)
+                off = re.search(r'<a:off x="(-?\d+)" y="(-?\d+)"\s*/>', pic)
+                ext = re.search(r'<a:ext cx="(\d+)" cy="(\d+)"\s*/>', pic)
+                if who and off and ext:
+                    found.append({
+                        "file": os.path.basename(who.group(1)),
+                        "x": int(off.group(1)) / _EMU_PER_PX,
+                        "y": int(off.group(2)) / _EMU_PER_PX,
+                        "w": int(ext.group(1)) / _EMU_PER_PX,
+                        "h": int(ext.group(2)) / _EMU_PER_PX,
+                    })
+        out[name] = found
+    return out
+
 
 PASS = FAIL = SKIP = 0
 
@@ -529,11 +575,16 @@ def test_live():
         check("the picker offers the two control rooms", site.MFM_GROUPS, ["ICR1", "ICR2"])
         # MFM_BAYS holds the equipment names; bay_sheets prefixes them with the
         # room, which is what reaches the tab.
-        check("ICR1 is the thirteen requested worksheets",
+        # Ordered by FEEDER: the ACDB, then each feeder's meter, annunciator,
+        # relay and breaker together, incomer 1 then incomer 2 then outgoing.
+        # ICR2 below reads the same way, so one workbook does not follow a
+        # different order from the other.
+        check("ICR1 is the thirteen worksheets, grouped by feeder",
               [n for n, _ in site.MFM_BAYS["ICR1"]],
-              ["ACDB", "INC1_MFM", "INC2_MFM", "OG_MFM", "OG_ANNUNCIATOR", "OG_RELAY",
-               "OG_VCB", "IC1_ANNUNCIATOR", "IC2_ANNUNCIATOR", "IC1_RELAY",
-               "IC2_RELAY", "IC1_VCB", "IC2_VCB"])
+              ["ACDB",
+               "INC1_MFM", "IC1_ANNUNCIATOR", "IC1_RELAY", "IC1_VCB",
+               "INC2_MFM", "IC2_ANNUNCIATOR", "IC2_RELAY", "IC2_VCB",
+               "OG_MFM", "OG_ANNUNCIATOR", "OG_RELAY", "OG_VCB"])
         check("ICR2's bay", [n for n, _ in site.MFM_BAYS["ICR2"]],
               ["ACDB", "ICOG_MFM", "ICOG_ANNUNCIATOR", "ICOG_RELAY", "ICOG_VCB"])
         # Every mapped table exists; none was invented or substituted.
@@ -551,8 +602,8 @@ def test_live():
         both = site.mfm_bay_sheets(["ICR1", "ICR2"])
         check("both rooms give 18 worksheets", len(both), 18)
         check("one room gives its own short names",
-              [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:4],
-              ["ACDB", "INC1_MFM", "INC2_MFM", "OG_MFM"])
+              [n for n, _ in site.mfm_bay_sheets(["ICR1"])][:5],
+              ["ACDB", "INC1_MFM", "IC1_ANNUNCIATOR", "IC1_RELAY", "IC1_VCB"])
         check("ICR2's names are its own equipment too",
               [n for n, _ in site.mfm_bay_sheets(["ICR2"])],
               ["ACDB", "ICOG_MFM", "ICOG_ANNUNCIATOR", "ICOG_RELAY", "ICOG_VCB"])
@@ -1128,6 +1179,72 @@ def test_live():
             check("every equipment type was checked",
                   sorted({l for l, _ in every}),
                   ["all types", "idt", "inverter", "mfm", "smb"])
+
+            # ── BOTH MARKS, IN ONE PLACE, ON EVERY WORKSHEET ─────────────────
+            # The band used to span the whole table with Trinity Touch flush to
+            # its far right, so on a 33-column meter sheet the mark sat 3,287px
+            # from the left - off screen when the file opens - and moved from
+            # sheet to sheet (659px, 1,816px, 2,884px). Both marks now land on
+            # one pixel, at one height, on every worksheet of every type. Read
+            # from the drawing XML, which is what Excel itself draws from.
+            native = {os.path.basename(k): v
+                      for k, v in report_excel._logo_sizes().items()}
+            ace, tri = "ace-renewtech-logo.png", "trinity-touch-logo.png"
+            seen, placed = [], 0
+            for label, blob in every:
+                for sheet, marks in _sheet_images(blob).items():
+                    where = f"{label}/{sheet}"
+                    got = {m["file"]: m for m in marks}
+                    if sorted(got) != [ace, tri]:
+                        seen.append((where, "missing", sorted(got)))
+                        continue
+                    placed += 1
+                    for f, m in got.items():
+                        nw, nh = native[f]
+                        if abs(m["w"] / m["h"] - nw / nh) / (nw / nh) > 0.005:
+                            seen.append((where, f + " stretched", m["w"] / m["h"]))
+                        if m["x"] < 0 or m["y"] < 0:
+                            seen.append((where, f + " cropped", (m["x"], m["y"])))
+                        if m["y"] + m["h"] > report_excel._BAND_PX + 0.5:
+                            seen.append((where, f + " taller than the band", m["h"]))
+                    if got[ace]["x"] + got[ace]["w"] > got[tri]["x"]:
+                        seen.append((where, "marks overlap", None))
+                    if got[tri]["x"] + got[tri]["w"] > report_excel._BAND_W_PX + 0.5:
+                        seen.append((where, "past the band's right edge",
+                                     got[tri]["x"] + got[tri]["w"]))
+            check("every worksheet carries both marks, whole and unstretched",
+                  seen, [])
+            check("no worksheet of any type was skipped", placed,
+                  sum(len(_sheet_images(b)) for _, b in every))
+            check("ACE lands on one pixel, at one height, everywhere",
+                  sorted({(round(m["x"], 1), round(m["h"], 1))
+                          for _, b in every for ms in _sheet_images(b).values()
+                          for m in ms if m["file"] == ace}),
+                  [(float(report_excel.LOGO_PAD_PX), float(report_excel.LOGO_HEIGHT_PX))])
+            check("and so does Trinity Touch",
+                  sorted({(round(m["x"], 1), round(m["h"], 1))
+                          for _, b in every for ms in _sheet_images(b).values()
+                          for m in ms if m["file"] == tri}),
+                  [(float(round(report_excel.trinity_x())),
+                    float(report_excel.LOGO_HEIGHT_PX))])
+
+            # Natural numeric order, per workbook, with the four inverter
+            # groups kept apart - SMB10 follows SMB9, never SMB1.
+            def _nat(name):
+                return [int(x) if x.isdigit() else x
+                        for x in re.split(r"(\d+)", name)]
+            smb_order = []
+            for data_, name_, _r in books:
+                names = load_workbook(_io.BytesIO(data_), read_only=True).sheetnames
+                smb_order.append((name_.split("_SMB_Report_")[0], names))
+            check("each SMB workbook is one inverter group, numbered in order",
+                  [(g, ns == sorted(ns, key=_nat)) for g, ns in smb_order],
+                  [("ICR1_INV1", True), ("ICR1_INV2", True),
+                   ("ICR2_INV1", True), ("ICR2_INV2", True)])
+            check("17 / 17 / 13 / 13 worksheets, SMB1 first and SMB17 last",
+                  [(len(ns), ns[0], ns[-1]) for _, ns in smb_order],
+                  [(17, "SMB1", "SMB17"), (17, "SMB1", "SMB17"),
+                   (13, "SMB1", "SMB13"), (13, "SMB1", "SMB13")])
         except ImportError:
             skip("workbook read-back", "openpyxl not installed")
     finally:

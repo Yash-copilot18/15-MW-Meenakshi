@@ -269,9 +269,19 @@ META_TOP   = LOGO_ROWS + 3      # 6 - the metadata block
 HDR_ROW_PT      = 44            # tall enough for a three-line column header
 LOGO_HEIGHT_PX  = 48            # both marks render at this height where they fit
 LOGO_PAD_PX     = 6             # clear space inside a logo's own cell
-_SIDE_SHARE     = 0.22          # most of the row either logo cell may take
-_MIN_HEADER_PX  = 760           # narrower than this and the three sections cramp
-_SPARE_COL_PX   = 89            # width of a column added to reach that minimum
+
+# The header block has a WIDTH OF ITS OWN, and it is not the table's.
+#
+# The band used to span every column, with Trinity Touch flush to the far right
+# of it. On a 33-column MFM sheet - 3,400px across - that put the mark 3,287px
+# from the left, outside any window Excel opens, and moved it on every
+# worksheet: 659px on an annunciator, 1,816px on another, 2,884px on a meter.
+# The band is capped here instead. Both marks then land on the same pixel on
+# every worksheet of every report, and both are on screen the moment the file
+# opens. The table keeps its own full width; only the header stops early.
+_BAND_W_PX      = 960
+_SIDE_SHARE     = 0.22          # most of the band either logo cell may take
+_SPARE_COL_PX   = 89            # width of a column added to reach the band width
 _LOGO_ROW_PT    = 15            # 15pt x 3 rows = 60px of band
 _BAND_PX        = int(_LOGO_ROW_PT * 3 * 4 / 3)
 PLANT_LINE      = f"{_site.SITE_NAME.upper()} | {_site.SITE_LOCATION.upper()}"
@@ -330,48 +340,81 @@ def col_pixels(widths_chars: Iterable[float]) -> List[int]:
             for w in widths_chars]
 
 
+def logo_width(path: str, height: float = LOGO_HEIGHT_PX) -> float:
+    """How wide a mark is when drawn `height` pixels tall, aspect ratio intact."""
+    w, h = _logo_sizes().get(path, (86.0, 48.0))
+    return w * height / max(h, 1.0)
+
+
+def trinity_x(height: float = LOGO_HEIGHT_PX) -> float:
+    """Trinity Touch's left edge - the SAME pixel on every worksheet.
+
+    Measured from the left edge of the sheet, not from the end of the table, so
+    a 33-column MFM sheet and a 3-column SMB sheet put the mark in one place.
+    """
+    return max(_BAND_W_PX - logo_width(TRINITY_LOGO, height) - LOGO_PAD_PX, 0.0)
+
+
 def _header_sections(widths_px: List[int]) -> Tuple[int, int, int]:
-    """Split the header's columns into (left logo, centre heading, right logo).
+    """Split the band's columns into (left logo, centre heading, right logo).
 
     The split is by WIDTH, not column count, so a 6-column inverter sheet and a
-    31-column MFM sheet both get a left cell wide enough for ACE and a right one
-    wide enough for Trinity, with everything between given to the plant line.
-    Neither logo cell may take more than `_SIDE_SHARE` of the row: the plant
-    line is the point of it, and Excel clips a merged cell rather than letting
-    its text overflow, so a cramped centre would lose the end of the line.
+    33-column MFM sheet both get a left cell wide enough for ACE and a right one
+    that holds Trinity Touch at its fixed position, with everything between
+    given to the plant line. Excel clips a merged cell rather than letting its
+    text overflow, so the centre has to be the widest of the three.
+
     Returns the number of columns in each section; the centre is what is left.
     """
     n = len(widths_px)
-    total = float(sum(widths_px)) or 1.0
-    cap = total * _SIDE_SHARE
-    sizes = _logo_sizes()
+    cap = (float(sum(widths_px)) or 1.0) * _SIDE_SHARE
 
-    def need(path, fallback):
-        w, h = sizes.get(path, fallback)
-        return w * LOGO_HEIGHT_PX / max(h, 1) + 2 * LOGO_PAD_PX
+    # ACE sits flush left, so its cell is the first columns that cover it. A
+    # column is a whole step, so the cell takes one more rather than stopping
+    # short and shrinking the mark.
+    want = logo_width(ACE_LOGO) + 2 * LOGO_PAD_PX
+    left, used = 0, 0.0
+    for w in widths_px:
+        left += 1
+        used += w
+        if used >= want or used >= max(cap, want):
+            break
 
-    def take(order, want):
-        # Columns come in whole steps, so a section takes one more rather than
-        # stopping short of the width its logo needs - otherwise a 96px column
-        # would leave a 115px mark with 96px and shrink it. `hard` stops a
-        # sheet of very wide columns from handing half the row to a logo.
-        hard = max(cap, want)
-        used, cols = 0.0, 0
-        for i in order:
-            if cols and (used >= want or used >= hard):
-                break
-            used += widths_px[i]
-            cols += 1
-        return cols
+    # Trinity sits at a fixed x, so its cell is whichever trailing columns begin
+    # at or before that point - the heading then stops before the mark instead
+    # of running under it.
+    start = trinity_x() - LOGO_PAD_PX
+    edge, first = 0.0, n - 1
+    for i, w in enumerate(widths_px):
+        if edge <= start:
+            first = i
+        edge += w
+    right = max(n - first, 1)
 
-    left  = take(range(n), need(ACE_LOGO, (86, 48)))
-    right = take(range(n - 1, -1, -1), need(TRINITY_LOGO, (103, 48)))
     while n - left - right < 1:                 # always leave a centre column
-        if right >= left:
+        if right > 1:
             right -= 1
         else:
             left -= 1
     return left, n - left - right, right
+
+
+def band_columns(widths_px: List[int]) -> List[int]:
+    """The leading columns the header band covers, and nothing past them.
+
+    The band stops at the first column boundary that reaches `_BAND_W_PX`, so
+    its width is the same on a three-column combiner-box sheet as on a
+    thirty-three-column meter sheet. Three columns minimum, so the three
+    sections always exist.
+    """
+    out: List[int] = []
+    used = 0
+    for w in widths_px:
+        out.append(w)
+        used += w
+        if used >= _BAND_W_PX and len(out) >= 3:
+            break
+    return out
 
 
 def header_columns(widths_px: List[int]) -> List[int]:
@@ -380,11 +423,12 @@ def header_columns(widths_px: List[int]) -> List[int]:
     A two-column export is only ~250px across, which cannot hold a logo at each
     end and the plant line between them without the three overlapping. The
     header then runs on past the last data column, over spare columns of a
-    default width, so the three sections still exist. On any normal report the
-    table is already wider than `_MIN_HEADER_PX` and nothing is added.
+    default width, so the band is `_BAND_W_PX` wide there too and both marks
+    land where they do on every other worksheet. A table already that wide has
+    nothing added; `band_columns` caps it instead.
     """
     widths = list(widths_px) or [_SPARE_COL_PX]
-    while sum(widths) < _MIN_HEADER_PX:
+    while sum(widths) < _BAND_W_PX:
         widths.append(_SPARE_COL_PX)
     return widths
 
@@ -408,25 +452,24 @@ def plant_line_format(wb, centre_px: float):
                           "indent": 1, "border": 1, "border_color": BORDER})
 
 
-def _place_logo(ws, path: str, x: float, section_px: float, height: float,
-                align: str = "left") -> None:
-    """Drop one mark into its section at `height` pixels tall.
+def _place_logo(ws, path: str, x: float, height: float) -> None:
+    """Drop one mark at `x` pixels from the left, `height` pixels tall.
 
-    ACE is flush to the left edge of the band and Trinity to the right, so the
-    left-hand mark lands in exactly the same place on every worksheet however
-    wide that sheet's first column happens to be.
+    `x` is absolute - measured from the left edge of the sheet, not from a cell
+    - so each mark lands on the same pixel on every worksheet however wide that
+    sheet's columns happen to be. One scale drives both axes, so the aspect
+    ratio is the PNG's own and neither mark is ever stretched or cropped. The
+    band is three 15pt rows, 60px, and the mark is centred in it vertically.
     """
     sizes = _logo_sizes()
     if path not in sizes:
         return
-    base_w, base_h = sizes[path]
-    scale = height / base_h                      # one factor for both axes
-    width = base_w * scale
-    inset = LOGO_PAD_PX if align == "left" else max(section_px - width - LOGO_PAD_PX, 0)
+    base_h = sizes[path][1]
+    scale  = height / base_h                     # one factor for both axes
     try:
         ws.insert_image(0, 0, path, {
             "x_scale": scale, "y_scale": scale,
-            "x_offset": int(round(x + inset)),
+            "x_offset": int(round(x)),
             "y_offset": int(round((_BAND_PX - height) / 2)),
             "object_position": 3,                # stay put when columns resize
         })
@@ -447,13 +490,13 @@ def _logo_height(left_px: float, right_px: float) -> float:
 
 
 def write_report_banner(wb, ws, fmt, widths_px: List[int]) -> None:
-    """The plant band: ACE left, the plant line centred, Trinity right.
+    """The plant band: ACE left, the plant line beside it, Trinity Touch right.
 
-    One bordered row three rows tall, the same on every worksheet of every
-    report - this is the only place any of the four equipment types gets its
-    header from.
+    One bordered row three rows tall and `_BAND_W_PX` wide, identical on every
+    worksheet of every report - this is the only place any of the four
+    equipment types gets its header from.
     """
-    widths_px = header_columns(widths_px)
+    widths_px = band_columns(header_columns(widths_px))
     n = len(widths_px)
     left, centre, right = _header_sections(widths_px)
     px = lambda a, b: float(sum(widths_px[a:b]))
@@ -468,11 +511,11 @@ def write_report_banner(wb, ws, fmt, widths_px: List[int]) -> None:
     if right:
         ws.merge_range(0, left + centre, LOGO_ROWS - 1, n - 1, "", fmt["logo_box"])
 
-    # With no side cells (a one or two column sheet) the marks sit at the two
-    # ends of the row itself rather than in cells of their own.
+    # One height for both, the largest their two cells hold - 48px on every
+    # report this plant produces, since the timestamp column alone is 150px.
     height = _logo_height(left_px, right_px)
-    _place_logo(ws, ACE_LOGO, 0.0, left_px, height, "left")
-    _place_logo(ws, TRINITY_LOGO, left_px + centre_px, right_px, height, "right")
+    _place_logo(ws, ACE_LOGO, LOGO_PAD_PX, height)
+    _place_logo(ws, TRINITY_LOGO, trinity_x(height), height)
 
 
 def interval_word(interval_label: str) -> str:
@@ -537,11 +580,15 @@ def _write_report_header(wb, ws, fmt, widths_px: List[int], header: dict) -> int
     so a longer block can never collide with it (in constant_memory mode the
     later write would silently win and the metadata would be lost).
     """
-    span = header_columns(widths_px)
+    padded = header_columns(widths_px)
+    # The title and the date range sit under the band and end where it ends. A
+    # 33-column meter sheet used to merge them across all 3,400px, which put the
+    # title row's right edge three screens away from the heading above it.
+    span = band_columns(padded)
     last_col = len(span) - 1
-    # Any column added to reach the minimum header width needs a width of its
-    # own, or Excel lays the band out narrower than it was measured.
-    for ci in range(len(widths_px), len(span)):
+    # Any column added to reach the band width needs a width of its own, or
+    # Excel lays the band out narrower than it was measured.
+    for ci in range(len(widths_px), len(padded)):
         ws.set_column(ci, ci, _SPARE_COL_PX / 7)
     write_report_banner(wb, ws, fmt, widths_px)
 

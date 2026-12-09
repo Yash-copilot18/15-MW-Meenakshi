@@ -209,20 +209,28 @@ def mfm_sheets(tables: List[str]) -> List[tuple]:
 # incoming-outgoing feeder, ICOG, so its bay is 5 tables. There is no
 # ICR2_INCOMER1/2 and no ICR2_IC1/IC2 switchgear in the database.
 MFM_BAYS: Dict[str, List[tuple]] = {
+    # Ordered the way the bay is wired and the way an engineer reads it: the
+    # ACDB first, then each feeder as a block - its meter, annunciator,
+    # protection relay and breaker together - incomer 1, incomer 2, outgoing.
+    # ICR2 below already reads this way; before, ICR1 listed all four meters,
+    # then the outgoing feeder's switchgear, then the two incomers' interleaved
+    # (IC1_ANNUNCIATOR, IC2_ANNUNCIATOR, IC1_RELAY, IC2_RELAY, …), so following
+    # one feeder through the workbook meant jumping between distant tabs.
+    # Worksheet names and their tables are untouched; only the order changed.
     "ICR1": [
         ("ACDB",            "ICR1_ACDB_MFM"),
         ("INC1_MFM",        "ICR1_INCOMER1_MFM"),
+        ("IC1_ANNUNCIATOR", "ICR1_IC1_ANNUNCIATOR"),
+        ("IC1_RELAY",       "ICR1_IC1_RELAY"),
+        ("IC1_VCB",         "ICR1_IC1_VCB"),
         ("INC2_MFM",        "ICR1_INCOMER2_MFM"),
+        ("IC2_ANNUNCIATOR", "ICR1_IC2_ANNUNCIATOR"),
+        ("IC2_RELAY",       "ICR1_IC2_RELAY"),
+        ("IC2_VCB",         "ICR1_IC2_VCB"),
         ("OG_MFM",          "ICR1_OG_MFM"),
         ("OG_ANNUNCIATOR",  "ICR1_OG_ANNUNCIATOR"),
         ("OG_RELAY",        "ICR1_OG_RELAY"),
         ("OG_VCB",          "ICR1_OG_VCB"),
-        ("IC1_ANNUNCIATOR", "ICR1_IC1_ANNUNCIATOR"),
-        ("IC2_ANNUNCIATOR", "ICR1_IC2_ANNUNCIATOR"),
-        ("IC1_RELAY",       "ICR1_IC1_RELAY"),
-        ("IC2_RELAY",       "ICR1_IC2_RELAY"),
-        ("IC1_VCB",         "ICR1_IC1_VCB"),
-        ("IC2_VCB",         "ICR1_IC2_VCB"),
     ],
     "ICR2": [
         ("ACDB",             "ICR2_ACDB_MFM"),
