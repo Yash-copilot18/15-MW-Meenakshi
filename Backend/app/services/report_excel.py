@@ -267,7 +267,17 @@ DATE_ROW   = LOGO_ROWS + 1      # 4 - "DATE : … TO …"
 META_TOP   = LOGO_ROWS + 3      # 6 - the metadata block
 
 HDR_ROW_PT      = 44            # tall enough for a three-line column header
-LOGO_HEIGHT_PX  = 48            # both marks render at this height where they fit
+
+# ONE height for both marks, and both centred on one axis.
+#
+# This only works because each PNG is trimmed to its artwork. The ACE file used
+# to carry 78px of blank white above the mark and 50px below, so the drawing
+# filled 59% of its box and sat 4.3% below the box's centre, while Trinity
+# Touch's file is edge to edge and filled its box exactly. Placing the two BOXES
+# on one axis therefore put the two MARKS on different ones - ACE small and
+# riding high, Trinity larger and lower. The margin is gone from the asset, so a
+# box centred in the band now centres the mark in the band.
+LOGO_HEIGHT_PX  = 40            # the visible height of both marks
 LOGO_PAD_PX     = 6             # clear space inside a logo's own cell
 
 # The header block has a WIDTH OF ITS OWN, and it is not the table's.
@@ -282,7 +292,7 @@ LOGO_PAD_PX     = 6             # clear space inside a logo's own cell
 _BAND_W_PX      = 960
 _SIDE_SHARE     = 0.22          # most of the band either logo cell may take
 _SPARE_COL_PX   = 89            # width of a column added to reach the band width
-_LOGO_ROW_PT    = 15            # 15pt x 3 rows = 60px of band
+_LOGO_ROW_PT    = 18            # 18pt x 3 rows = 72px of band, 16px clear of a mark
 _BAND_PX        = int(_LOGO_ROW_PT * 3 * 4 / 3)
 PLANT_LINE      = f"{_site.SITE_NAME.upper()} | {_site.SITE_LOCATION.upper()}"
 
@@ -452,14 +462,24 @@ def plant_line_format(wb, centre_px: float):
                           "indent": 1, "border": 1, "border_color": BORDER})
 
 
+def logo_y(height: float = LOGO_HEIGHT_PX) -> float:
+    """The top of a mark `height` tall, centred in the band.
+
+    Both marks are given the same height and the same y, so they share one
+    vertical axis - the band's own centre - which is also where the merged
+    heading cell centres its text. One number, used for both, on every sheet.
+    """
+    return (_BAND_PX - height) / 2
+
+
 def _place_logo(ws, path: str, x: float, height: float) -> None:
     """Drop one mark at `x` pixels from the left, `height` pixels tall.
 
-    `x` is absolute - measured from the left edge of the sheet, not from a cell
-    - so each mark lands on the same pixel on every worksheet however wide that
-    sheet's columns happen to be. One scale drives both axes, so the aspect
-    ratio is the PNG's own and neither mark is ever stretched or cropped. The
-    band is three 15pt rows, 60px, and the mark is centred in it vertically.
+    `x` and `y` are absolute - measured from the sheet's own top-left corner,
+    not from a cell - so each mark lands on the same pixel on every worksheet
+    however wide that sheet's columns happen to be. One scale drives both axes,
+    so the aspect ratio is the PNG's own and neither mark is stretched, and
+    both offsets are positive so neither is clipped by the band's edge.
     """
     sizes = _logo_sizes()
     if path not in sizes:
@@ -470,7 +490,7 @@ def _place_logo(ws, path: str, x: float, height: float) -> None:
         ws.insert_image(0, 0, path, {
             "x_scale": scale, "y_scale": scale,
             "x_offset": int(round(x)),
-            "y_offset": int(round((_BAND_PX - height) / 2)),
+            "y_offset": int(round(logo_y(height))),
             "object_position": 3,                # stay put when columns resize
         })
     except Exception as exc:                     # pragma: no cover

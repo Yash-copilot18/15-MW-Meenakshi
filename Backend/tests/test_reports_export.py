@@ -1207,6 +1207,18 @@ def test_live():
                             seen.append((where, f + " cropped", (m["x"], m["y"])))
                         if m["y"] + m["h"] > report_excel._BAND_PX + 0.5:
                             seen.append((where, f + " taller than the band", m["h"]))
+                    # ONE axis for both marks, and it is the band's own centre
+                    # - which is where the merged heading cell centres its text.
+                    mid = {f: m["y"] + m["h"] / 2 for f, m in got.items()}
+                    if abs(mid[ace] - mid[tri]) > 0.5:
+                        seen.append((where, "vertical centres differ",
+                                     (round(mid[ace], 1), round(mid[tri], 1))))
+                    if abs(mid[ace] - report_excel._BAND_PX / 2) > 0.5:
+                        seen.append((where, "not centred in the band",
+                                     round(mid[ace], 1)))
+                    if abs(got[ace]["h"] - got[tri]["h"]) > 0.5:
+                        seen.append((where, "marks are different heights",
+                                     (got[ace]["h"], got[tri]["h"])))
                     if got[ace]["x"] + got[ace]["w"] > got[tri]["x"]:
                         seen.append((where, "marks overlap", None))
                     if got[tri]["x"] + got[tri]["w"] > report_excel._BAND_W_PX + 0.5:
@@ -1216,6 +1228,32 @@ def test_live():
                   seen, [])
             check("no worksheet of any type was skipped", placed,
                   sum(len(_sheet_images(b)) for _, b in every))
+            # Equal heights and one axis only hold while each PNG is trimmed
+            # to its artwork. ACE used to carry 78px of blank white above the
+            # mark and 50px below: its box centred in the band put the MARK
+            # 4.3% low and 41% short, beside a Trinity Touch file that is edge
+            # to edge. If a logo is ever replaced with a padded one, this is
+            # what says so, instead of the drift reappearing in the reports.
+            try:
+                from PIL import Image
+                padded = []
+                for path in (report_excel.ACE_LOGO, report_excel.TRINITY_LOGO):
+                    art = Image.open(path).convert("RGBA")
+                    w_, h_ = art.size
+                    grid = art.load()
+                    ink = [(x, y) for y in range(h_) for x in range(w_)
+                           if grid[x, y][3] > 24
+                           and not all(c > 243 for c in grid[x, y][:3])]
+                    xs_, ys_ = [p_[0] for p_ in ink], [p_[1] for p_ in ink]
+                    fill = ((max(xs_) - min(xs_) + 1) / w_,
+                            (max(ys_) - min(ys_) + 1) / h_)
+                    if min(fill) < 0.98:
+                        padded.append((os.path.basename(path),
+                                       round(fill[0], 3), round(fill[1], 3)))
+                check("each logo file is trimmed to its artwork", padded, [])
+            except ImportError:
+                skip("logo trim", "Pillow not installed")
+
             check("ACE lands on one pixel, at one height, everywhere",
                   sorted({(round(m["x"], 1), round(m["h"], 1))
                           for _, b in every for ms in _sheet_images(b).values()
