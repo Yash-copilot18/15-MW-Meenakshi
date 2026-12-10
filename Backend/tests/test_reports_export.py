@@ -159,7 +159,7 @@ def test_units():
         ("IGBT_1_TEMPERATURE",   "IGBT 1 Temperature (°C)"),
         ("IDT_OTI",              "IDT OTI (°C)"),
         ("POWER_FACTOR",         "Power Factor"),
-        ("timestamp",            "Timestamp (DD/MM/YYYY HH:MM:SS)"),
+        ("timestamp",            "Timestamp (DD-MM-YYYY HH:MM:SS)"),
     ]:
         check(f"header_of({tag})", units.header_of(tag), want)
 
@@ -421,7 +421,7 @@ def test_live():
                 stamp = str(ms.cell(last, 1).value or "")
                 check(f"{sheet_name}: the IST stamp closes the sheet",
                       bool(_re0.fullmatch(
-                          r"Generated Date & Time: \d{2}/\d{2}/\d{4} "
+                          r"Generated Date & Time: \d{2}-\d{2}-\d{4} "
                           r"\d{2}:\d{2}:\d{2}", stamp)), True)
                 check(f"{sheet_name}: and it is bold", ms.cell(last, 1).font.bold, True)
                 check(f"{sheet_name}: one blank row above it",
@@ -435,7 +435,7 @@ def test_live():
                           if str(ms.cell(r, 1).value or "")
                           .startswith("Generated Date & Time:")), 1)
                 check(f"{sheet_name}: Timestamp leads the table",
-                      ms.cell(hdr, 1).value, "Timestamp (DD/MM/YYYY HH:MM:SS)")
+                      ms.cell(hdr, 1).value, "Timestamp (DD-MM-YYYY HH:MM:SS)")
                 check(f"{sheet_name}: no Equipment column",
                       [c.value for c in ms[hdr] if c.value == "Equipment"], [])
             # Plant name and location on ONE line, in ONE cell, on every sheet.
@@ -464,10 +464,10 @@ def test_live():
                   [report_excel.interval_word(x) for x in
                    ("1 Minute", "5 Minutes", "15 Minutes", "30 Minutes")],
                   ["1 MINUTE", "5 MINUTE", "15 MINUTE", "30 MINUTE"])
-            check("the date row carries the selected range, DD/MM/YYYY",
+            check("the date row carries the selected range, DD-MM-YYYY",
                   mwb["ICR1 INV1"].cell(DATE_ROW, 1).value,
-                  f"DATE: {ireq.from_datetime.strftime('%d/%m/%Y')}"
-                  f" TO {ireq.to_datetime.strftime('%d/%m/%Y')}")
+                  f"DATE: {ireq.from_datetime.strftime('%d-%m-%Y')}"
+                  f" TO {ireq.to_datetime.strftime('%d-%m-%Y')}")
             check("and only once in the sheet",
                   sum(1 for r in range(1, 40)
                       for c in range(1, 4)
@@ -501,17 +501,26 @@ def test_live():
                     boxes.append(tuple(sorted(_found)))
                 check("ACE in the same place on every worksheet",
                       len({b[0] for b in boxes}), 1)
-                check("one logo height across the workbook",
-                      len({b[0][3] for b in boxes} | {b[1][3] for b in boxes}), 1)
-                check("both marks on one line on every worksheet",
-                      {b[0][1] for b in boxes} | {b[1][1] for b in boxes},
-                      {boxes[0][0][1]})
+                # Each mark has a height of its own - ACE is a wide lockup,
+                # Trinity Touch a compact block, so one height left Trinity
+                # looking small - but both are centred on the band's own axis,
+                # and THAT is what has to be the same everywhere.
+                check("each mark keeps one height across the workbook",
+                      (len({b[0][3] for b in boxes}), len({b[1][3] for b in boxes})),
+                      (1, 1))
+                check("both marks centred on one axis on every worksheet",
+                      {b[0][1] + b[0][3] / 2 for b in boxes}
+                      | {b[1][1] + b[1][3] / 2 for b in boxes},
+                      {report_excel._BAND_PX / 2})
                 check("never overlapping, on any worksheet",
                       all(b[0][0] + b[0][2] < b[1][0] for b in boxes), True)
                 left, right = sorted(boxes[0])
                 check("ACE on the left, Trinity to its right", left[0] < right[0], True)
-                check("both marks the same height", left[3], right[3])
-                check("both on one line - same top edge", left[1], right[1])
+                check("the heights are the two the layout asks for",
+                      (left[3], right[3]),
+                      (report_excel.LOGO_HEIGHT_PX, report_excel.TRINITY_HEIGHT_PX))
+                check("and they share a vertical centre",
+                      left[1] + left[3] / 2, right[1] + right[3] / 2)
                 check("clear of each other", left[0] + left[2] < right[0], True)
                 check("inside the band, clear of the heading",
                       right[1] + right[3] <= report_excel._BAND_PX, True)
@@ -666,7 +675,7 @@ def test_live():
                          for room in ("ICR1", "ICR2")
                          for n, _ in site.mfm_bay_sheets([room])))
             check("Timestamp leads every measurement table",
-                  firsts, {"Timestamp (DD/MM/YYYY HH:MM:SS)"})
+                  firsts, {"Timestamp (DD-MM-YYYY HH:MM:SS)"})
             check("no sheet carries an Equipment column", equip_cols, [])
             check("one generation stamp per sheet", set(stamp_counts), {1})
         except ImportError:
@@ -788,13 +797,13 @@ def test_live():
                       f"{n.split('_')[0]} IDT {iword} REPORT")
                 dhead = [c.value for c in dws[dh] if c.value]
                 check(f"{n}: Timestamp leads the table",
-                      dhead[0], "Timestamp (DD/MM/YYYY HH:MM:SS)")
+                      dhead[0], "Timestamp (DD-MM-YYYY HH:MM:SS)")
                 check(f"{n}: no Equipment column", "Equipment" in dhead, False)
                 check(f"{n}: the four temperature indicators are all there",
                       len(dhead) - 1, 4)
                 dlast = max((c.row for c in dws["A"] if c.value is not None), default=0)
                 check(f"{n}: the IST stamp closes the sheet",
-                      bool(_re4.fullmatch(r"Generated Date & Time: \d{2}/\d{2}/\d{4} "
+                      bool(_re4.fullmatch(r"Generated Date & Time: \d{2}-\d{2}-\d{4} "
                                           r"\d{2}:\d{2}:\d{2}",
                                           str(dws.cell(dlast, 1).value or ""))), True)
                 check(f"{n}: one blank row above it",
@@ -1086,7 +1095,7 @@ def test_live():
             _h = int(_ws.freeze_panes[1:]) - 1
             _head = [c.value for c in _ws[_h] if c.value]
             check("Timestamp is the first measurement column",
-                  _head[0], "Timestamp (DD/MM/YYYY HH:MM:SS)")
+                  _head[0], "Timestamp (DD-MM-YYYY HH:MM:SS)")
             check("no Equipment column in the table", "Equipment" in _head, False)
             # No metadata block: the title row carries all of it.
             _meta = [(_ws.cell(r, 1).value, _ws.cell(r, 2).value)
@@ -1109,9 +1118,9 @@ def test_live():
             check("one generation stamp per sheet", len(_stamps), 1)
             check("below the last measurement row, after a blank one",
                   _stamps[0][0], _h + len(_rows) + 2)
-            check("in IST, DD/MM/YYYY HH:MM:SS",
+            check("in IST, DD-MM-YYYY HH:MM:SS",
                   bool(_re.fullmatch(r"Generated Date & Time: "
-                                     r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}",
+                                     r"\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}",
                                      _stamps[0][1])), True)
         except ImportError:
             skip("smb workbook read-back", "openpyxl not installed")
@@ -1216,9 +1225,11 @@ def test_live():
                     if abs(mid[ace] - report_excel._BAND_PX / 2) > 0.5:
                         seen.append((where, "not centred in the band",
                                      round(mid[ace], 1)))
-                    if abs(got[ace]["h"] - got[tri]["h"]) > 0.5:
-                        seen.append((where, "marks are different heights",
-                                     (got[ace]["h"], got[tri]["h"])))
+                    for who, mark, want in ((ace, got[ace], report_excel.LOGO_HEIGHT_PX),
+                                            (tri, got[tri], report_excel.TRINITY_HEIGHT_PX)):
+                        if abs(mark["h"] - want) > 0.5:
+                            seen.append((where, who + " is the wrong height",
+                                         (mark["h"], want)))
                     if got[ace]["x"] + got[ace]["w"] > got[tri]["x"]:
                         seen.append((where, "marks overlap", None))
                     if got[tri]["x"] + got[tri]["w"] > report_excel._BAND_W_PX + 0.5:
@@ -1226,6 +1237,44 @@ def test_live():
                                      got[tri]["x"] + got[tri]["w"]))
             check("every worksheet carries both marks, whole and unstretched",
                   seen, [])
+            # ── DATES ARE REAL DATES, AND THEY READ DD-MM-YYYY ──────────────
+            # A timestamp written as text looks right and behaves wrong: it
+            # cannot be sorted as time, filtered by date, re-formatted by
+            # whoever opens the file, or fed to a formula. Every timestamp cell
+            # of every worksheet is checked, not the first of each.
+            import datetime as _dt
+            wrong_type, wrong_fmt, wrong_range, cells_seen = [], [], [], 0
+            for label, blob in every:
+                xwb = load_workbook(_io.BytesIO(blob))
+                for n in xwb.sheetnames:
+                    xws = xwb[n]
+                    line = str(xws.cell(report_excel.DATE_ROW + 1, 1).value or "")
+                    if line and not re.fullmatch(
+                            r"DATE: \d{2}-\d{2}-\d{4} TO \d{2}-\d{2}-\d{4}", line):
+                        wrong_range.append((label, n, line))
+                    top = int(xws.freeze_panes[1:]) - 1
+                    for row in xws.iter_rows(min_row=top + 1, min_col=1, max_col=1):
+                        v = row[0].value
+                        if v is None or (isinstance(v, str)
+                                         and (v.startswith("Generated Date & Time:")
+                                              or not v.strip() or v == "—"
+                                              or v.startswith("No "))):
+                            continue
+                        cells_seen += 1
+                        if not isinstance(v, (_dt.datetime, _dt.date)):
+                            wrong_type.append((label, n, type(v).__name__, v))
+                        if row[0].number_format != report_excel.TS_NUM_FORMAT:
+                            wrong_fmt.append((label, n, row[0].number_format))
+            check("every timestamp cell holds a real date, not text",
+                  wrong_type[:5], [])
+            check("and every one carries the DD-MM-YYYY HH:MM:SS format",
+                  wrong_fmt[:5], [])
+            check("the date range reads DD-MM-YYYY on every worksheet",
+                  wrong_range[:5], [])
+            check("timestamp cells were actually found", cells_seen > 100, True)
+            check("the column header says which way round the date is",
+                  units.header_of("timestamp"), "Timestamp (DD-MM-YYYY HH:MM:SS)")
+
             check("no worksheet of any type was skipped", placed,
                   sum(len(_sheet_images(b)) for _, b in every))
             # Equal heights and one axis only hold while each PNG is trimmed
@@ -1264,7 +1313,7 @@ def test_live():
                           for _, b in every for ms in _sheet_images(b).values()
                           for m in ms if m["file"] == tri}),
                   [(float(round(report_excel.trinity_x())),
-                    float(report_excel.LOGO_HEIGHT_PX))])
+                    float(report_excel.TRINITY_HEIGHT_PX))])
 
             # Natural numeric order, per workbook, with the four inverter
             # groups kept apart - SMB10 follows SMB9, never SMB1.

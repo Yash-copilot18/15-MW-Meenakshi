@@ -19,7 +19,7 @@ from datetime import datetime
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 
 from app import site
-from app.services import dedup, schema_cache, units
+from app.services import dedup, report_excel, schema_cache, units
 from app.services import report_store, workbook_layouts
 from app.database.session import get_db
 from app.schemas.reports_schema import ReportDataRequest, MultiReportRequest
@@ -72,25 +72,19 @@ UNIT_MAP = {
 
 
 def fmt_ts(val) -> str:
-    """Convert any timestamp value to DD/MM/YYYY HH:MM:SS."""
-    if not val:
-        return ""
-    if isinstance(val, datetime):
-        return val.strftime("%d/%m/%Y %H:%M:%S")
-    # Strip T separator, timezone suffix, and microseconds before parsing
-    s = str(val).replace("T", " ").replace("Z", "").strip().split(".")[0]
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt).strftime("%d/%m/%Y %H:%M:%S")
-        except Exception:
-            continue
-    return s
+    """Convert any timestamp value to DD-MM-YYYY HH:MM:SS.
+
+    The one shape dates take across this plant's reports - the CSV, the
+    preview and the workbook all read from `report_excel`'s formats, so a
+    date cannot come out one way here and another way there.
+    """
+    return report_excel.fmt_ts(val)
 
 
 def fmt_date(val) -> str:
-    """Convert any date to DD/MM/YYYY."""
-    raw = fmt_ts(val)
-    return raw.split(" ")[0] if raw else ""
+    """Convert any date to DD-MM-YYYY."""
+    parsed = report_excel.as_datetime(val)
+    return parsed.strftime(report_excel.DATE_FORMAT) if parsed else ""
 
 
 def fmt_num(val) -> str:
@@ -111,7 +105,7 @@ def col_header(col: str) -> str:
     UNIT_MAP kept as a fallback for any tag it does not know.
     """
     if col in ("timestamp", "TimeCol"):
-        return "Timestamp (DD/MM/YYYY HH:MM:SS)"
+        return "Timestamp (DD-MM-YYYY HH:MM:SS)"
     unit = units.unit_of(col) or UNIT_MAP.get(col, "")
     label = units.label_of(col)
     return f"{label} ({unit})" if unit else label
@@ -141,7 +135,7 @@ def today_dmy() -> str:
 
 
 def now_dmy() -> str:
-    return datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    return datetime.now().strftime(report_excel.TS_FORMAT)
 
 
 def _export_meta(req: ReportDataRequest, result: dict) -> dict:
@@ -308,14 +302,14 @@ def export_multi_report_excel(req: MultiReportRequest, db: Session = Depends(get
         "subtitle":       "Preconfigured Multi-Equipment Report",
         "equipment_type": ", ".join(sorted({s["equipment_type"] for s in data["sources"]})),
         "equipment_id":   ", ".join(ids),
-        "from":           req.from_datetime.strftime("%d/%m/%Y %H:%M"),
-        "to":             req.to_datetime.strftime("%d/%m/%Y %H:%M"),
+        "from":           req.from_datetime.strftime("%d-%m-%Y %H:%M"),
+        "to":             req.to_datetime.strftime("%d-%m-%Y %H:%M"),
         "interval":       intervals.interval_label(req.interval),
         "agg":            intervals.agg_label(req.interval, req.agg_function),
     }
 
     def label_fn(col: str) -> str:
-        return "Timestamp (DD/MM/YYYY HH:MM:SS)" if col == "timestamp" else labels.get(col, col)
+        return "Timestamp (DD-MM-YYYY HH:MM:SS)" if col == "timestamp" else labels.get(col, col)
 
     spec = ("Multi-Equipment Report", header, data["columns"], data["rows"], label_fn)
     payload = report_excel.build_workbook([spec])

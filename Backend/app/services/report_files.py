@@ -28,29 +28,26 @@ PROJECT_NAME = f"{_site.SITE_NAME} Solar Power Plant"
 def column_header(col: str) -> str:
     """Human-friendly header label for a column key."""
     if col in ("timestamp", "TimeCol"):
-        return "Timestamp (DD/MM/YYYY HH:MM:SS)"
+        return "Timestamp (DD-MM-YYYY HH:MM:SS)"
     if col == "_equipment":
         return "Equipment"
     return col.replace("_", " ").title()
 
 
 def fmt_timestamp(val) -> str:
-    """Any timestamp value → DD/MM/YYYY HH:MM:SS (blank if empty)."""
+    """Any timestamp value → DD-MM-YYYY HH:MM:SS (blank if empty).
+
+    The CSV reads its dates from `report_excel`, so a CSV and the workbook of
+    the same report cannot disagree about what a timestamp looks like.
+    """
     if val is None or val == "":
         return ""
-    if isinstance(val, datetime):
-        return val.strftime("%d/%m/%Y %H:%M:%S")
-    s = str(val).replace("T", " ").replace("Z", "").strip().split(".")[0]
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, fmt).strftime("%d/%m/%Y %H:%M:%S")
-        except ValueError:
-            continue
-    return s
+    from app.services import report_excel
+    return report_excel.fmt_ts(val)
 
 
 def _fmt_cell(col, val) -> str:
-    """Cell value for CSV: timestamps DD/MM/YYYY HH:MM:SS, numbers 3 decimals."""
+    """Cell value for CSV: timestamps DD-MM-YYYY HH:MM:SS, numbers 3 decimals."""
     if val is None:
         return ""
     if col in ("timestamp", "TimeCol"):
@@ -76,7 +73,7 @@ def build_report_csv(columns, rows, *, metadata=None, header_fn=None) -> bytes:
         without any manual column resizing, and the `Label: ` prefix stops Excel
         from misreading dates as numbers (no `#######`).
       • A **header row** of user-friendly names (`header_fn`, default `column_header`).
-      • **Data rows** — `timestamp` as DD/MM/YYYY HH:MM:SS, numerics to exactly
+      • **Data rows** — `timestamp` as DD-MM-YYYY HH:MM:SS, numerics to exactly
         3 decimals, in the SAME column order supplied.
 
     `csv.writer` (QUOTE_MINIMAL) escapes commas, quotes and newlines, so no value
@@ -197,7 +194,7 @@ def sample_report(equipment_type: str = "Inverter", equipment_id: str = "INVERTE
     for i in range(6):
         ts = now.replace(minute=0, second=0, microsecond=0)
         rows.append({
-            "timestamp":    ts.strftime("%d/%m/%Y %H:%M:%S"),
+            "timestamp":    fmt_timestamp(ts),
             "ACTIVE_POWER": 1500.0 + i * 12.5,
             "DC_VOLTAGE":   720.0 + i * 1.2,
             "DAILY_ENERGY": 8200.0 + i * 30.0,

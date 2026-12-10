@@ -110,16 +110,16 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def generated_line(when: Optional[datetime] = None) -> str:
-    """"Generated Date & Time: 04/12/2026 10:30:45" - the export's own IST time."""
+    """"Generated Date & Time: 04-12-2026 10:30:45" - the export's own IST time.
+
+    Same shape as every other date in the workbook; `report_excel` owns it.
+    """
     moment = (when or datetime.now(timezone.utc)).astimezone(IST)
-    return f"Generated Date & Time: {moment.strftime('%d/%m/%Y %H:%M:%S')}"
+    return f"Generated Date & Time: {moment.strftime(report_excel.TS_FORMAT)}"
 
 
 def _fmt_dt(dt) -> str:
-    try:
-        return dt.strftime("%d/%m/%Y %H:%M:%S")
-    except AttributeError:
-        return str(dt)
+    return report_excel.fmt_ts(dt) or str(dt)
 
 
 def _selection(req, include_all_types: bool) -> Dict[str, dict]:

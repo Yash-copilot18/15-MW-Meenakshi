@@ -200,7 +200,7 @@ def label_of(tag: str) -> str:
 def header_of(tag: str) -> str:
     """Column header for a report table or worksheet, unit included when known."""
     if tag in ("timestamp", "TimeCol"):
-        return "Timestamp (DD/MM/YYYY HH:MM:SS)"
+        return "Timestamp (DD-MM-YYYY HH:MM:SS)"
     unit = unit_of(tag)
     label = label_of(tag)
     return f"{label} ({unit})" if unit else label

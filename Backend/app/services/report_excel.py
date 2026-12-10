@@ -19,7 +19,7 @@ Design:
 
 Layout (per sheet): company header, report title, metadata block, bold/centered
 unit-labelled headers, zebra data rows, borders, frozen header, auto-fit
-columns, DD/MM/YYYY HH:MM:SS timestamps, 3-decimal numbers. No autofilter: a
+columns, DD-MM-YYYY HH:MM:SS timestamps, 3-decimal numbers. No autofilter: a
 dropdown on every heading can hide records from the next reader of the file.
 """
 
@@ -29,7 +29,7 @@ import os
 import struct
 import time
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -103,17 +103,29 @@ BORDER   = "#000000"     # thin black table borders
 
 _INVALID_SHEET = set(r":\/?*[]")
 
+# ── Dates read DD-MM-YYYY, everywhere ────────────────────────────────────────
+# The header's date range, the timestamp column and the stamp under the table
+# all come from here, so one worksheet cannot show a date one way and the next
+# another. The Excel number formats are the same shapes in Excel's own
+# notation, applied to real serial dates.
+DATE_FORMAT     = "%d-%m-%Y"
+TS_FORMAT       = "%d-%m-%Y %H:%M:%S"
+DATE_NUM_FORMAT = "dd-mm-yyyy"
+TS_NUM_FORMAT   = "dd-mm-yyyy hh:mm:ss"
+
 
 # ── Formatting helpers ───────────────────────────────────────────────────────
 def make_formats(wb) -> Dict:
     """Every cell format created once and reused across all sheets/cells."""
     base = {"border": 1, "border_color": BORDER}
 
-    def data(align, bg, num=False):
+    def data(align, bg, num=False, num_format=None):
         d = {"font_name": "Calibri", "font_size": 9, "font_color": BLACK,
              "align": align, "valign": "vcenter", "bg_color": bg, **base}
         if num:
             d["num_format"] = "#,##0.000"
+        if num_format:
+            d["num_format"] = num_format
         return wb.add_format(d)
 
     return {
@@ -156,7 +168,10 @@ def make_formats(wb) -> Dict:
         "nodata": wb.add_format({"font_name": "Calibri", "bold": True, "font_color": BLACK,
                                  "bg_color": WHITE, "align": "left", "valign": "vcenter", **base}),
         # Data rows alternate white / #FAFAFA; numbers right, text left.
-        "ts_even": data("left", WHITE),   "ts_odd": data("left", ROW_ALT),
+        # The timestamp column holds real dates, so it carries a DATE format
+        # rather than being pre-rendered into a string.
+        "ts_even": data("left", WHITE,   num_format=TS_NUM_FORMAT),
+        "ts_odd":  data("left", ROW_ALT, num_format=TS_NUM_FORMAT),
         "num_even": data("right", WHITE, num=True), "num_odd": data("right", ROW_ALT, num=True),
         "int_even": data("right", WHITE), "int_odd": data("right", ROW_ALT),
         "txt_even": data("left", WHITE),  "txt_odd": data("left", ROW_ALT),
@@ -164,19 +179,61 @@ def make_formats(wb) -> Dict:
     }
 
 
+def as_datetime(val):
+    """A real datetime, or None when the value is not one.
+
+    None rather than a guess: a timestamp this cannot read is written as the
+    text it already is, so a reading never turns into a date it was not.
+    xlsxwriter has no timezone in a serial date, so an aware value is reduced
+    to its own wall clock rather than silently shifted to UTC.
+    """
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=None) if val.tzinfo else val
+    if isinstance(val, date):
+        return datetime(val.year, val.month, val.day)
+    s = str(val).replace("T", " ").replace("Z", "").strip().split(".")[0]
+    for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
+              "%d-%m-%Y %H:%M:%S", "%d-%m-%Y", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(s, f)
+        except ValueError:
+            continue
+    return None
+
+
 def fmt_ts(val) -> str:
-    """Any timestamp → DD/MM/YYYY HH:MM:SS."""
+    """Any timestamp → DD-MM-YYYY HH:MM:SS.
+
+    This is the width-measuring and fallback form. A cell that holds a real
+    date is written with `write_timestamp` and carries `TS_NUM_FORMAT`, so
+    Excel renders it from the date itself.
+    """
     if not val:
         return ""
-    if isinstance(val, datetime):
-        return val.strftime("%d/%m/%Y %H:%M:%S")
-    s = str(val).replace("T", " ").replace("Z", "").strip().split(".")[0]
-    for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s, f).strftime("%d/%m/%Y %H:%M:%S")
-        except Exception:
-            continue
-    return s
+    dt = as_datetime(val)
+    return dt.strftime(TS_FORMAT) if dt else str(val)
+
+
+def write_timestamp(ws, row: int, col: int, val, cell_fmt) -> str:
+    """Write one timestamp as a REAL Excel datetime. Returns the text shown.
+
+    Written as a serial date with a number format rather than as a string, so
+    the column sorts and filters as time, re-formats for whoever opens it, and
+    feeds a formula. The display is the same either way - DD-MM-YYYY HH:MM:SS -
+    but a string only looks like a date.
+
+    A value that cannot be read as one is written as the text it already is;
+    an empty one as the dash the rest of the sheet uses for "no reading".
+    """
+    dt = as_datetime(val)
+    if dt is not None:
+        ws.write_datetime(row, col, dt, cell_fmt)
+        return dt.strftime(TS_FORMAT)
+    text = str(val) if val else "—"
+    ws.write(row, col, text, cell_fmt)
+    return text if val else ""
 
 
 def safe_sheet_name(name: str, used: set) -> str:
@@ -277,7 +334,14 @@ HDR_ROW_PT      = 44            # tall enough for a three-line column header
 # on one axis therefore put the two MARKS on different ones - ACE small and
 # riding high, Trinity larger and lower. The margin is gone from the asset, so a
 # box centred in the band now centres the mark in the band.
-LOGO_HEIGHT_PX  = 40            # the visible height of both marks
+#
+# The two marks are not the same shape, so one height does not give them the
+# same presence. ACE is a wide horizontal lockup, 2.93:1; Trinity Touch is a
+# compact 2.15:1 block. At a shared 40px ACE read clearly and Trinity came out
+# small. Each therefore gets its own height, and the band centres both on one
+# axis, which is what has to match.
+LOGO_HEIGHT_PX     = 40         # ACE: 117px wide, inside the 150px first column
+TRINITY_HEIGHT_PX  = 56         # Trinity Touch: 120px wide, 8px clear of the band
 LOGO_PAD_PX     = 6             # clear space inside a logo's own cell
 
 # The header block has a WIDTH OF ITS OWN, and it is not the table's.
@@ -356,7 +420,7 @@ def logo_width(path: str, height: float = LOGO_HEIGHT_PX) -> float:
     return w * height / max(h, 1.0)
 
 
-def trinity_x(height: float = LOGO_HEIGHT_PX) -> float:
+def trinity_x(height: float = TRINITY_HEIGHT_PX) -> float:
     """Trinity Touch's left edge - the SAME pixel on every worksheet.
 
     Measured from the left edge of the sheet, not from the end of the table, so
@@ -382,7 +446,7 @@ def _header_sections(widths_px: List[int]) -> Tuple[int, int, int]:
     # ACE sits flush left, so its cell is the first columns that cover it. A
     # column is a whole step, so the cell takes one more rather than stopping
     # short and shrinking the mark.
-    want = logo_width(ACE_LOGO) + 2 * LOGO_PAD_PX
+    want = logo_width(ACE_LOGO, LOGO_HEIGHT_PX) + 2 * LOGO_PAD_PX
     left, used = 0, 0.0
     for w in widths_px:
         left += 1
@@ -497,16 +561,26 @@ def _place_logo(ws, path: str, x: float, height: float) -> None:
         logger.warning("Could not place %s: %s", os.path.basename(path), exc)
 
 
-def _logo_height(left_px: float, right_px: float) -> float:
-    """One height for both marks - the largest that fits both their cells."""
+def _logo_heights(left_px: float, right_px: float) -> Tuple[float, float]:
+    """(ACE, Trinity Touch) heights - each one's own, each shrunk only to fit.
+
+    A mark is cut down only by its OWN cell, so a narrow left cell cannot
+    shrink the right-hand mark or the other way round. On every report this
+    plant produces both come out at their full size: the first column is
+    150px and ACE needs 129, and the band leaves the right cell more than the
+    132 Trinity Touch needs.
+    """
     sizes = _logo_sizes()
-    height = float(LOGO_HEIGHT_PX)
-    for path, avail in ((ACE_LOGO, left_px), (TRINITY_LOGO, right_px)):
-        if path not in sizes or avail <= 0:
-            continue
-        base_w, base_h = sizes[path]
-        height = min(height, (avail - 2 * LOGO_PAD_PX) * base_h / base_w)
-    return max(height, 16.0)
+    out = []
+    for path, avail, want in ((ACE_LOGO, left_px, LOGO_HEIGHT_PX),
+                              (TRINITY_LOGO, right_px, TRINITY_HEIGHT_PX)):
+        height = float(want)
+        if path in sizes and avail > 0:
+            base_w, base_h = sizes[path]
+            height = min(height, (avail - 2 * LOGO_PAD_PX) * base_h / base_w)
+        height = min(height, float(_BAND_PX))       # never taller than the band
+        out.append(max(height, 16.0))
+    return out[0], out[1]
 
 
 def write_report_banner(wb, ws, fmt, widths_px: List[int]) -> None:
@@ -533,9 +607,9 @@ def write_report_banner(wb, ws, fmt, widths_px: List[int]) -> None:
 
     # One height for both, the largest their two cells hold - 48px on every
     # report this plant produces, since the timestamp column alone is 150px.
-    height = _logo_height(left_px, right_px)
-    _place_logo(ws, ACE_LOGO, LOGO_PAD_PX, height)
-    _place_logo(ws, TRINITY_LOGO, trinity_x(height), height)
+    ace_h, tri_h = _logo_heights(left_px, right_px)
+    _place_logo(ws, ACE_LOGO, LOGO_PAD_PX, ace_h)
+    _place_logo(ws, TRINITY_LOGO, trinity_x(tri_h), tri_h)
 
 
 def interval_word(interval_label: str) -> str:
@@ -573,18 +647,10 @@ def _report_title(header: dict) -> str:
 
 
 def _date_range(header: dict) -> str:
-    """"DATE: 23/10/2026 TO 01/12/2026", from the dates actually selected."""
+    """"DATE: 23-10-2026 TO 01-12-2026", from the dates actually selected."""
     def day(value):
-        if isinstance(value, datetime):
-            return value.strftime("%d/%m/%Y")
-        text = str(value or "").strip()
-        for pattern in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y", "%Y-%m-%dT%H:%M:%S",
-                        "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
-            try:
-                return datetime.strptime(text, pattern).strftime("%d/%m/%Y")
-            except ValueError:
-                continue
-        return text
+        dt = as_datetime(value)
+        return dt.strftime(DATE_FORMAT) if dt else str(value or "").strip()
     frm, to = header.get("from_dt"), header.get("to_dt")
     if frm is None and to is None:
         return ""
@@ -699,7 +765,7 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
         for ci, col in enumerate(columns):
             v = row.get(col)
             if col == "timestamp":
-                ws.write(r, ci, fmt_ts(v) if v else "—", fmt["ts_even" if even else "ts_odd"])
+                write_timestamp(ws, r, ci, v, fmt["ts_even" if even else "ts_odd"])
             elif v is None:
                 ws.write(r, ci, "—", fmt["na_even" if even else "na_odd"])
             elif isinstance(v, bool):
@@ -784,9 +850,9 @@ def write_report_sheet_streaming(wb, fmt, sheet_name: str, header: dict,
             # `s` is the width-measuring string — computed identically to the batch
             # renderer's auto-fit pass so column widths come out the same.
             if col == "timestamp":
-                tv = fmt_ts(v) if v else ""     # format once, reuse for width + cell
-                s = tv
-                _write(r, ci, tv if v else "—", f_ts)
+                # Written as a real date; the text it will show is returned,
+                # so the width measurement matches what the reader sees.
+                s = write_timestamp(ws, r, ci, v, f_ts) if v else ""
             elif v is None:
                 s = ""
                 _write(r, ci, "—", f_na)
@@ -1022,7 +1088,7 @@ def write_sectioned_sheet(wb, fmt, sheet_name: str, header: dict,
             for ci, col in enumerate(cols):
                 v = row.get(col)
                 if col == "timestamp":
-                    ws.write(r, ci, fmt_ts(v) if v else "—", fmt["ts_even" if even else "ts_odd"])
+                    write_timestamp(ws, r, ci, v, fmt["ts_even" if even else "ts_odd"])
                 elif v is None:
                     ws.write(r, ci, "—", fmt["na_even" if even else "na_odd"])
                 elif isinstance(v, bool):
@@ -1225,10 +1291,8 @@ def build_multi_equipment_workbook(req, equipment_ids, progress: Optional[Callab
 
 
 def _d(dt) -> str:
-    try:
-        return dt.strftime("%d/%m/%Y")
-    except AttributeError:
-        return str(dt)
+    parsed = as_datetime(dt)
+    return parsed.strftime(DATE_FORMAT) if parsed else str(dt)
 
 
 def _safe(s: str) -> str:
