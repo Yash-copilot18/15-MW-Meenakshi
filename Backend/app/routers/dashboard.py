@@ -41,8 +41,9 @@ from app import site
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
-# The outgoing feeder that carries the whole plant.
-PLANT_METER = "ICR1_OG_MFM"
+# The outgoing feeder that carries the whole plant. Named in `site` so the
+# dashboard and the generation reports cannot drift onto different meters.
+PLANT_METER = site.PLANT_METER_TABLE
 
 # The day's export, with impossible meter samples rejected. See
 # site.DAILY_ENERGY_CEILING_KWH for why this guard exists and how it was checked.

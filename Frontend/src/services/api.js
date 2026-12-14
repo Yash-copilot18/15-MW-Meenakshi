@@ -403,37 +403,13 @@ export const fetchDGRData = () =>
     page_size:     30,
   })
 
-export const fetchDailyGeneration = (fromDt, toDt) =>
-  api.post('/api/v1/reports-v2/data', {
-    equipment_type: 'Daily Generation',
-    equipment_id:   'INVERTER_DAILY_GEN',
-    tags: [
-      'INVERTER_01_GEN','INVERTER_02_GEN','INVERTER_03_GEN',
-      'INVERTER_04_GEN','INVERTER_05_GEN','INVERTER_06_GEN',
-    ],
-    from_datetime: fromDt || '2024-02-08T00:00:00',
-    to_datetime:   toDt   || '2024-05-21T23:59:59',
-    interval:      'daily',
-    agg_function:  'sum',
-    page:          1,
-    page_size:     100,
-  })
-
-export const fetchMonthlyGeneration = (fromDt, toDt) =>
-  api.post('/api/v1/reports-v2/data', {
-    equipment_type: 'Monthly Generation',
-    equipment_id:   'INVERTER_MONTHLY_GEN',
-    tags: [
-      'INVERTER_01_GEN','INVERTER_02_GEN','INVERTER_03_GEN',
-      'INVERTER_04_GEN','INVERTER_05_GEN','INVERTER_06_GEN',
-    ],
-    from_datetime: fromDt || '2024-02-08T00:00:00',
-    to_datetime:   toDt   || '2024-05-21T23:59:59',
-    interval:      'monthly',
-    agg_function:  'sum',
-    page:          1,
-    page_size:     12,
-  })
+// Daily / Monthly / Yearly generation live further down, under
+// "Generation reports". Two stubs used to sit here that posted to
+// /reports-v2/data with equipment types "Daily Generation" and "Monthly
+// Generation" and tags INVERTER_01_GEN..INVERTER_06_GEN - another plant's
+// schema. This site has four inverters (ICR1_INVERTER1 ..) and the backend
+// offers no such equipment type, so both calls could only ever 400. Nothing
+// imported them.
 
 // ── Alarms ─────────────────────────────────────────────────────────────────
 export const fetchAlarms = () =>
@@ -609,3 +585,27 @@ export const fetchDBHealth  = () => api.get('/db-test')
 export const fetchPlantInfo = () => api.get('/health')
 
 export default api
+/* ── Generation reports (DGR / MGR / YGR) ─────────────────────────────────
+ *
+ * Daily, monthly and yearly per-inverter generation. Every figure comes from
+ * the backend's one generation service, so the three cannot disagree, and each
+ * carries its own data-quality flag - the page shows the flag rather than
+ * printing a figure the archive cannot vouch for.
+ *
+ * `date` is optional on the daily report: left out, the backend answers for the
+ * newest day the archive holds, which is not the same as today's date.
+ */
+export const fetchGenerationYears   = ()      => api.get('/api/v1/generation/years')
+export const fetchGenerationMonths  = (year)  => api.get('/api/v1/generation/months', { params: { year } })
+export const fetchDailyGeneration   = (date)  => api.get('/api/v1/generation/daily',  { params: date ? { date } : {} })
+export const fetchMonthlyGeneration = (month, year) =>
+  api.get('/api/v1/generation/monthly', { params: { month, year } })
+export const fetchYearlyGeneration  = (year)  => api.get('/api/v1/generation/yearly', { params: { year } })
+
+// The workbook endpoints return a file, so they are URLs rather than calls.
+export const dailyGenerationExcelUrl = (date) =>
+  `${api.defaults.baseURL}/api/v1/generation/daily/excel${date ? `?date=${date}` : ''}`
+export const monthlyGenerationExcelUrl = (month, year) =>
+  `${api.defaults.baseURL}/api/v1/generation/monthly/excel?month=${month}&year=${year}`
+export const yearlyGenerationExcelUrl = (year) =>
+  `${api.defaults.baseURL}/api/v1/generation/yearly/excel?year=${year}`

@@ -157,11 +157,13 @@ async def generic_exception_handler(_r: Request, exc: Exception):
 
 # ── Routers ───────────────────────────────────────────────────────────────────
 from app.routers import health, dashboard, reports_v2, saved_reports   # noqa: E402
+from app.routers import generation as generation_router                 # noqa: E402
 
 app.include_router(health.router)
 app.include_router(dashboard.router,  prefix="/api/v1")
 app.include_router(reports_v2.router, prefix="/api/v1")
 app.include_router(saved_reports.router, prefix="/api/v1")
+app.include_router(generation_router.router, prefix="/api/v1")
 
 
 @app.get("/", tags=["Health"], summary="Who this installation is")

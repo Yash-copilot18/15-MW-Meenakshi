@@ -58,7 +58,10 @@ WMS_TABLE     = "WMS"
 # The four inverters, in display order.
 INVERTERS = ["ICR1_INVERTER1", "ICR1_INVERTER2", "ICR2_INVERTER1", "ICR2_INVERTER2"]
 
-# Per-inverter daily and lifetime generation columns in DGR (kWh).
+# Per-inverter daily and lifetime generation columns in DGR. BOTH are MWh -
+# the DGR copies are already scaled, unlike the identically-named column in
+# the standalone inverter tables, which is kWh and so reads 1000x larger
+# (2026-11-20, ICR1_INVERTER1: DGR 26.020 against ICR1_INVERTER1 26,020.0).
 # ── Inverter report sheet names ──────────────────────────────────────────────
 # The Inverter Excel report carries one worksheet per inverter, under the names
 # the plant's own paperwork uses. The mapping is explicit rather than derived
@@ -434,6 +437,13 @@ DAILY_ENERGY_CEILING_KWH = PLANT_CAPACITY_MW * 24.0 * 1000.0 * 1.1
 
 # Export metering. The outgoing feeders are what the grid actually receives.
 EXPORT_METERS = ["ICR1_OG_MFM", "ICR2_ICOG_MFM"]
+
+# The one feeder that carries the whole plant. ICR2 reaches the grid through
+# ICR1's outgoing bay, so this meter - not the pair above - is the plant's
+# export: on 2026-11-20 it read 90.5 MWh against 39.2 at ICR2's own ICOG and a
+# 91.8 MWh inverter sum. The dashboard and the generation reports both read it,
+# so it is named once here rather than spelled out in each.
+PLANT_METER_TABLE = "ICR1_OG_MFM"
 
 # Inverter temperature shown on the dashboard. Each inverter reports four IGBT
 # sensors; the cabinet reading is the one that represents the machine.
