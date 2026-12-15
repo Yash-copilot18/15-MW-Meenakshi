@@ -1,0 +1,226 @@
+"""The DGR parameter sheet: the column registry, the rules, and the workbooks.
+
+The sheet is mostly a set of decisions about how each tag turns into a number,
+and every one of those decisions was taken from a measurement of this archive.
+So the checks below assert the measurement, not the code: that YESTERDAY really
+does hold the previous day's figure at the first sample, that the plant's own
+start time survives a mid-day restart, that a meter reading seven times the
+plant's capacity does not reach a month total.
+
+Run:  ./venv/Scripts/python.exe tests/test_dgr_sheet.py
+"""
+
+import os
+import re
+import sys
+from datetime import date
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from app import site                                            # noqa: E402
+from app.services import dgr_sheet as sheet                     # noqa: E402
+from app.services import generation as gen                      # noqa: E402
+from app.services import generation_excel                       # noqa: E402
+
+PASS = FAIL = SKIP = 0
+_FAILED = []
+
+
+def check(label, got, want):
+    global PASS, FAIL
+    if got == want:
+        PASS += 1
+    else:
+        FAIL += 1
+        _FAILED.append(label)
+        print(f"  FAIL  {label}\n        got  {got!r}\n        want {want!r}")
+
+
+def near(label, got, want, tol):
+    global PASS, FAIL
+    if got is not None and abs(got - want) <= tol:
+        PASS += 1
+    else:
+        FAIL += 1
+        _FAILED.append(label)
+        print(f"  FAIL  {label}\n        got  {got!r}\n        want {want!r} +/- {tol}")
+
+
+def section(name):
+    print(f"\n{name}\n" + "-" * len(name))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+section("The column registry")
+# ─────────────────────────────────────────────────────────────────────────────
+check("every column the plant asked for is declared", len(sheet.COLUMNS), 72)
+check("and none is declared twice",
+      len({c.name for c in sheet.COLUMNS}), len(sheet.COLUMNS))
+check("every column has a rule",
+      sorted({c.rule for c in sheet.COLUMNS}),
+      sorted([sheet.DAY_MAX, sheet.ENERGY, sheet.FIRST, sheet.LAST,
+              sheet.MEAN, sheet.TEXT]))
+check("and a way to roll up into a month",
+      sorted({c.period for c in sheet.COLUMNS}),
+      sorted([sheet.AVG, sheet.PEAK, sheet.SUM]))
+check("the four inverter generation columns are the validated figure, "
+      "not the TODAY tag",
+      sorted(c.name for c in sheet.COLUMNS if c.rule == sheet.ENERGY),
+      sorted(f"{i}_TODAY_GENERATION" for i in site.INVERTERS))
+check("every energy meter carries a plausibility ceiling",
+      [c.name for c in sheet.COLUMNS
+       if re.search(r"_(TODAY|YESTERDAY)_(EXPORT|IMPORT)", c.name)
+       and c.ceiling is None], [])
+check("and it is the plant's own, not a number picked here",
+      {c.ceiling for c in sheet.COLUMNS if c.ceiling},
+      {site.DAILY_ENERGY_CEILING_KWH})
+
+# ─────────────────────────────────────────────────────────────────────────────
+section("A reading the plant cannot have produced")
+# ─────────────────────────────────────────────────────────────────────────────
+meter = sheet.BY_NAME["ICR1_OG_MFM_TODAY_EXPORT"]
+check("a sane day passes through", sheet._plausible(meter, 90_540.75), 90_540.75)
+check("a day at the ceiling still passes",
+      sheet._plausible(meter, site.DAILY_ENERGY_CEILING_KWH),
+      site.DAILY_ENERGY_CEILING_KWH)
+check("2,238 MWh through a 15 MW plant does not",
+      sheet._plausible(meter, 2_238_009.0), None)
+check("and it is dropped, never turned into a zero",
+      sheet._plausible(meter, 2_238_009.0) == 0, False)
+check("a column with no ceiling is left alone",
+      sheet._plausible(sheet.BY_NAME["ICR1_OG_MFM_TOTAL_EXPORT"], 9e9), 9e9)
+
+# ─────────────────────────────────────────────────────────────────────────────
+section("Reading the plant's clock")
+# ─────────────────────────────────────────────────────────────────────────────
+check("a DT# stamp becomes a time",
+      sheet._clock("DT#2026-11-19-06:05:00.00"), "06:05")
+check("a single-digit hour is padded",
+      sheet._clock("DT#2026-11-19-6:05:00.00"), "06:05")
+check("nothing is not a time", sheet._clock(None), None)
+check("and neither is a tag that wrote something else",
+      sheet._clock("BAD"), None)
+
+# ─────────────────────────────────────────────────────────────────────────────
+section("Live archive")
+# ─────────────────────────────────────────────────────────────────────────────
+try:
+    from app.database.session import SessionLocal                # noqa: E402
+    db = SessionLocal()
+except Exception as exc:                                         # noqa: BLE001
+    print(f"  SKIP  no database ({exc})")
+    SKIP += 1
+    db = None
+
+if db is not None:
+    try:
+        days = sheet.day_rows(db, "2026-11-27", "2026-12-01")
+        check("a row per day", len(days), 5)
+        check("labelled DD-MM-YYYY",
+              [bool(re.fullmatch(r"\d{2}-\d{2}-\d{4}", d.label)) for d in days],
+              [True] * 5)
+
+        # The YESTERDAY tags are only worth carrying if they mean yesterday.
+        today = [d.values.get("ICR1_OG_MFM_TODAY_EXPORT") for d in days]
+        yday  = [d.values.get("ICR1_OG_MFM_YESTERDAY_EXPORT") for d in days]
+        check("each day's YESTERDAY export is the day before's TODAY",
+              yday[1:], today[:-1])
+
+        # 2026-11-30 records a restart at 10:44; the day began at 06:09.
+        nov30 = next(d for d in days if d.label == "30-11-2026")
+        check("the plant's start survives a mid-day restart",
+              nov30.texts["PLANT_START_TIME"], "06:09")
+        check("and its stop is the day's last",
+              nov30.texts["PLANT_STOP_TIME"], "17:57")
+
+        # The archive stops at 10:29 on 2026-12-01, so there is no stop to give.
+        dec1 = next(d for d in days if d.label == "01-12-2026")
+        check("a day the archive did not see out has no stop time",
+              dec1.texts["PLANT_STOP_TIME"], None)
+
+        # The ICR2 meter mirrors its lifetime counter on 2026-11-30.
+        check("a mirrored meter is dropped rather than reported",
+              nov30.values["ICR2_ICOG_MFM_TODAY_EXPORT"], None)
+
+        # The sheet and the per-inverter report must not disagree. The report
+        # publishes 3 decimals and the sheet carries the figure whole, so they
+        # are compared at the precision the report actually states.
+        day_gen = gen.daily_report(db, "2026-11-30")
+        for inv in site.INVERTERS:
+            want = next(i["mwh"] for i in day_gen["inverters"] if i["inverter"] == inv)
+            near(f"{inv} matches the per-inverter report",
+                 nov30.values[f"{inv}_TODAY_GENERATION"], want, 5e-4)
+
+        months = sheet.month_rows(db, 11, 2026)
+        check("the monthly sheet is the days the archive holds", len(months), 30)
+        check("and every one of them is archived",
+              [m.archived for m in months], [True] * 30)
+
+        exports = [m.values.get("ICR1_OG_MFM_TODAY_EXPORT") for m in months]
+        check("the two corrupt meter days are dropped from the month",
+              sum(1 for e in exports if e is None), 2)
+        near("so the month's export is a plant-sized figure, not 8,185 MWh",
+             sum(e for e in exports if e) / 1000.0, 2_280.0, 50.0)
+
+        years = sheet.year_rows(db, 2026)
+        check("the yearly sheet is twelve rows", len(years), 12)
+        check("whether or not the archive reaches them",
+              [y.archived for y in years],
+              [False] * 9 + [True] * 3)
+        check("a month with nothing behind it says so",
+              years[0].values["ICR1_INVERTER1_TODAY_GENERATION"], None)
+
+        # A year is the sum of its months, which are the sums of their days.
+        inv1_year = years[10].values["ICR1_INVERTER1_TODAY_GENERATION"]
+        inv1_days = sum(m.values["ICR1_INVERTER1_TODAY_GENERATION"]
+                        for m in months
+                        if m.values.get("ICR1_INVERTER1_TODAY_GENERATION"))
+        near("November rolls up from its own days", inv1_year, inv1_days, 1e-6)
+
+        # A lifetime counter ends the month where it ends the last day.
+        check("a lifetime counter carries, it does not add",
+              years[10].values["ICR1_INVERTER1_TOTAL_GENERATION"],
+              months[-1].values["ICR1_INVERTER1_TOTAL_GENERATION"])
+
+        # ── The workbooks ────────────────────────────────────────────────────
+        for kind, rows, a, b in (
+                ("DGR", days[-1:], date(2026, 12, 1), date(2026, 12, 1)),
+                ("MGR", months, date(2026, 11, 1), date(2026, 11, 30)),
+                ("YGR", years, date(2026, 1, 1), date(2026, 12, 31))):
+            body = sheet.sheet(rows, f"{kind} Report", a, b)
+            check(f"{kind}: the body carries every column",
+                  len(body["columns"]), 72)
+            name, blob = generation_excel.sheet_workbook(body, kind)
+            check(f"{kind}: a workbook is produced", blob[:2], b"PK")
+            check(f"{kind}: named for the period",
+                  bool(re.fullmatch(rf"{kind}_Sheet_\d{{2}}-\d{{2}}-\d{{4}}\.xlsx",
+                                    name)), True)
+
+            import io, zipfile
+            from openpyxl import load_workbook
+            ws = load_workbook(io.BytesIO(blob)).worksheets[0]
+            check(f"{kind}: a column for the period and one per tag",
+                  ws.max_column, 73)
+            check(f"{kind}: the period column is frozen",
+                  ws.freeze_panes, "B7")
+            text = " ".join(str(c.value) for r in ws.iter_rows()
+                            for c in r if isinstance(c.value, str))
+            for banned in ("Equipment Type", "Equipment ID", "Aggregation", "SPARE"):
+                check(f"{kind}: {banned} stays out", banned in text, False)
+            check(f"{kind}: no autofilter", ws.auto_filter.ref, None)
+
+            # Both marks, at the sizes the export fix settled on.
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                draw = "".join(z.read(n).decode() for n in z.namelist()
+                               if n.startswith("xl/drawings/drawing"))
+            for logo in ("ace-renewtech-logo.png", "trinity-touch-logo.png"):
+                check(f"{kind}: {logo} is placed", logo in draw, True)
+    finally:
+        db.close()
+
+print("\n" + "-" * 13 + f"\n\n{PASS} passed, {FAIL} failed, {SKIP} skipped")
+if _FAILED:
+    print("\nFailed:")
+    for f in _FAILED:
+        print("  -", f)
+sys.exit(1 if FAIL else 0)

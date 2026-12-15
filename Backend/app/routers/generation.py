@@ -12,13 +12,14 @@ API cannot disagree about what a date looks like.
 """
 
 import logging
+from calendar import monthrange
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
-from app.services import generation, report_excel
+from app.services import dgr_sheet, generation, report_excel
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,62 @@ def yearly_excel(year: int = Query(..., ge=2000, le=2100),
     from app.services import generation_excel
     body = generation.yearly_report(db, year)
     return _book(*generation_excel.yearly_workbook(body))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The parameter sheet: every archived tag, one row per period
+# ─────────────────────────────────────────────────────────────────────────────
+@router.get("/sheet/daily", summary="DGR parameter sheet - one row, one day")
+def sheet_daily(date_: str = Query(None, alias="date"),
+                db: Session = Depends(get_db)):
+    when = report_excel.as_datetime(date_ or _latest_day(db))
+    if when is None:
+        raise HTTPException(400, "Unreadable date.")
+    day = when.date()
+    return dgr_sheet.sheet(dgr_sheet.day_rows(db, day, day),
+                           "Daily Generation Report", day, day)
+
+
+@router.get("/sheet/monthly", summary="DGR parameter sheet - a row for each day")
+def sheet_monthly(month: int = Query(..., ge=1, le=12),
+                  year: int = Query(..., ge=2000, le=2100),
+                  db: Session = Depends(get_db)):
+    rows = dgr_sheet.month_rows(db, month, year)
+    last = monthrange(year, month)[1]
+    return dgr_sheet.sheet(rows, f"Monthly Generation Report - "
+                                 f"{generation.MONTHS[month - 1]} {year}",
+                           date(year, month, 1), date(year, month, last))
+
+
+@router.get("/sheet/yearly", summary="DGR parameter sheet - twelve rows")
+def sheet_yearly(year: int = Query(..., ge=2000, le=2100),
+                 db: Session = Depends(get_db)):
+    return dgr_sheet.sheet(dgr_sheet.year_rows(db, year),
+                           f"Yearly Generation Report - {year}",
+                           date(year, 1, 1), date(year, 12, 31))
+
+
+@router.get("/sheet/daily/excel", summary="Parameter sheet for a day as a workbook")
+def sheet_daily_excel(date_: str = Query(None, alias="date"),
+                      db: Session = Depends(get_db)):
+    from app.services import generation_excel
+    return _book(*generation_excel.sheet_workbook(sheet_daily(date_, db), "DGR"))
+
+
+@router.get("/sheet/monthly/excel", summary="Parameter sheet for a month as a workbook")
+def sheet_monthly_excel(month: int = Query(..., ge=1, le=12),
+                        year: int = Query(..., ge=2000, le=2100),
+                        db: Session = Depends(get_db)):
+    from app.services import generation_excel
+    return _book(*generation_excel.sheet_workbook(
+        sheet_monthly(month, year, db), "MGR"))
+
+
+@router.get("/sheet/yearly/excel", summary="Parameter sheet for a year as a workbook")
+def sheet_yearly_excel(year: int = Query(..., ge=2000, le=2100),
+                       db: Session = Depends(get_db)):
+    from app.services import generation_excel
+    return _book(*generation_excel.sheet_workbook(sheet_yearly(year, db), "YGR"))
 
 
 def _book(filename: str, blob: bytes) -> Response:

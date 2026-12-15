@@ -609,3 +609,18 @@ export const monthlyGenerationExcelUrl = (month, year) =>
   `${api.defaults.baseURL}/api/v1/generation/monthly/excel?month=${month}&year=${year}`
 export const yearlyGenerationExcelUrl = (year) =>
   `${api.defaults.baseURL}/api/v1/generation/yearly/excel?year=${year}`
+
+// ── The DGR parameter sheet ──────────────────────────────────────────────────
+// Every archived tag across the page: one row for a day, a row per archived
+// day for a month, twelve rows for a year. The same columns in all three.
+export const fetchDailySheet   = (date)  => api.get('/api/v1/generation/sheet/daily', { params: date ? { date } : {} })
+export const fetchMonthlySheet = (month, year) =>
+  api.get('/api/v1/generation/sheet/monthly', { params: { month, year } })
+export const fetchYearlySheet  = (year)  => api.get('/api/v1/generation/sheet/yearly', { params: { year } })
+
+export const dailySheetExcelUrl = (date) =>
+  `${api.defaults.baseURL}/api/v1/generation/sheet/daily/excel${date ? `?date=${date}` : ''}`
+export const monthlySheetExcelUrl = (month, year) =>
+  `${api.defaults.baseURL}/api/v1/generation/sheet/monthly/excel?month=${month}&year=${year}`
+export const yearlySheetExcelUrl = (year) =>
+  `${api.defaults.baseURL}/api/v1/generation/sheet/yearly/excel?year=${year}`

@@ -325,3 +325,78 @@ def _matrix_workbook(body: dict, rows: List[dict], *, sheet: str, title: str,
 
     wb.close()
     return buf.getvalue()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# The DGR parameter sheet
+# ─────────────────────────────────────────────────────────────────────────────
+_PERIOD_PX = 150        # the first column: a date, or a month and year
+_PARAM_PX  = 104        # wide enough for "90,540.75" under a two-line heading
+
+
+def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
+    """Every archived tag across the page, one row per period.
+
+    The daily sheet is a single row, the monthly one row for each day the
+    archive holds, and the yearly twelve rows - the same columns in all three,
+    so a day, a month and a year can be read down the same page.
+
+    A column the tag never wrote is a dash, never a zero: several of these
+    stopped partway through the archive, and a zero would read as a measured
+    nothing rather than an absent measurement.
+    """
+    cols = body["columns"]
+    wb, buf = _book()
+    ws = wb.add_worksheet(f"{kind} Sheet")
+    fmt = report_excel.make_formats(wb)
+    px = _widths(ws, [_PERIOD_PX] + [_PARAM_PX] * len(cols))
+
+    from_dt = report_excel.as_datetime(body["from"])
+    to_dt   = report_excel.as_datetime(body["to"])
+    row = _header(wb, ws, fmt, px, title=body["title"].upper(),
+                  from_dt=from_dt, to_dt=to_dt)
+
+    # The unit belongs under the name, not after it: "ICR1 INV1 Generation
+    # (MWh)" across seventy columns is unreadable, and the units differ enough
+    # here - MWh beside kWh on the same meter - to be worth their own line.
+    heading = "DATE" if kind != "YGR" else "MONTH"
+    ws.write(row, 0, heading, fmt["hdr"])
+    for i, col in enumerate(cols, start=1):
+        ws.write(row, i,
+                 col["label"] + (f"\n({col['unit']})" if col["unit"] else ""),
+                 fmt["hdr"])
+    ws.set_row(row, 42)
+    row += 1
+
+    first_data = row
+    for n, entry in enumerate(body["rows"]):
+        even = n % 2 == 0
+        ws.write(row, 0, entry["label"], fmt["txt_even" if even else "txt_odd"])
+        for i, col in enumerate(cols, start=1):
+            if col["text"]:
+                shown = entry["texts"].get(col["name"])
+                ws.write(row, i, shown or "—",
+                         fmt[("txt_" if shown else "na_") + ("even" if even else "odd")])
+                continue
+            value = entry["values"].get(col["name"])
+            if value is None:
+                ws.write(row, i, "—", fmt["na_even" if even else "na_odd"])
+            else:
+                ws.write_number(row, i, round(value, col["dp"]),
+                                fmt["num_even" if even else "num_odd"])
+        row += 1
+
+    # The period column stays put while the parameters scroll past it.
+    ws.freeze_panes(first_data, 1)
+
+    row += 1
+    ws.merge_range(row, 0, row, min(len(cols), 8),
+                   f"{body['archived']} period(s) archived. A dash is a tag "
+                   f"that wrote nothing for that period - not a reading of "
+                   f"zero.", fmt["foot"])
+    ws.set_row(row, 16)
+    row += 2
+    ws.write(row, 0, workbook_layouts.generated_line(), fmt["under_table"])
+
+    wb.close()
+    return f"{kind}_Sheet_{body['from']}.xlsx", buf.getvalue()

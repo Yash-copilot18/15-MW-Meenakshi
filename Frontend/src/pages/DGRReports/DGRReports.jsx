@@ -23,6 +23,8 @@ import {
   fetchDailyGeneration, fetchMonthlyGeneration, fetchYearlyGeneration,
   fetchGenerationYears, fetchGenerationMonths,
   dailyGenerationExcelUrl, monthlyGenerationExcelUrl, yearlyGenerationExcelUrl,
+  fetchDailySheet, fetchMonthlySheet, fetchYearlySheet,
+  dailySheetExcelUrl, monthlySheetExcelUrl, yearlySheetExcelUrl,
 } from '../../services/api'
 
 const VIEWS = [
@@ -223,7 +225,133 @@ export default function DGRReports() {
       {!busy && !error && data && view === 'daily'   && <Daily   data={data} />}
       {!busy && !error && data && view === 'monthly' && <Monthly data={data} />}
       {!busy && !error && data && view === 'yearly'  && <Yearly  data={data} />}
+
+      {!busy && !error && data && (
+        <ParameterSheet view={view} date={date} month={month} year={year} />
+      )}
     </>
+  )
+}
+
+/* ── The DGR parameter sheet ─────────────────────────────────────────────── */
+// Every archived tag across the page, which is how the plant reads a DGR: one
+// row for a day, a row for each archived day of a month, twelve for a year.
+// Seventy-two columns will not fit the window, so the table scrolls sideways
+// with the period column pinned - the same shape the workbook freezes to.
+
+function ParameterSheet({ view, date, month, year }) {
+  const [sheet, setSheet] = React.useState(null)
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState(null)
+
+  React.useEffect(() => {
+    const call = view === 'daily' ? fetchDailySheet(date || undefined)
+      : view === 'monthly' ? (month && year ? fetchMonthlySheet(month, year) : null)
+        : (year ? fetchYearlySheet(year) : null)
+    if (!call) return
+
+    let live = true
+    setBusy(true); setError(null); setSheet(null)
+    call
+      .then(body => { if (live) setSheet(body) })
+      .catch(e => { if (live) setError(e?.message || 'Could not load the sheet.') })
+      .finally(() => { if (live) setBusy(false) })
+    return () => { live = false }
+  }, [view, date, month, year])
+
+  const excel = view === 'daily' ? dailySheetExcelUrl(date || undefined)
+    : view === 'monthly' ? monthlySheetExcelUrl(month, year)
+      : yearlySheetExcelUrl(year)
+
+  return (
+    <div className="card mt-3">
+      <div className="flex items-center justify-between mb-2">
+        <div className="card-title mb-0">
+          Plant Parameter Sheet
+          <span className="ml-2 normal-case tracking-normal text-[11px] text-ge-text3">
+            every archived tag — scroll sideways
+          </span>
+        </div>
+        <a href={excel} className="btn-secondary text-[11px] py-1 px-2.5 flex items-center gap-1.5">
+          <MdFileDownload className="text-sm" /> Excel
+        </a>
+      </div>
+
+      {(busy || error) && <Message busy={busy} error={error} />}
+
+      {!busy && !error && sheet && (
+        <>
+          <div className="overflow-x-auto border border-ge-border2 rounded">
+            <table className="text-[11px] border-collapse min-w-full">
+              <thead>
+                <tr className="bg-ge-elevated">
+                  <th className="sticky left-0 z-20 bg-ge-elevated text-left font-semibold
+                                 text-ge-text2 uppercase tracking-wider px-2.5 py-2
+                                 border-r border-ge-border whitespace-nowrap
+                                 min-w-[132px]">
+                    {view === 'yearly' ? 'Month' : 'Date'}
+                  </th>
+                  {sheet.columns.map(c => (
+                    <th key={c.name}
+                        className="text-right font-semibold text-ge-text2 px-2.5 py-2
+                                   whitespace-nowrap border-l border-ge-border2/40">
+                      <div className="uppercase tracking-wider">{c.label}</div>
+                      {c.unit && (
+                        <div className="normal-case tracking-normal text-ge-text3
+                                        font-normal">({c.unit})</div>
+                      )}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {sheet.rows.map((r, i) => (
+                  <tr key={r.label} className={i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}>
+                    <td className={`sticky left-0 z-10 px-2.5 py-1.5 font-medium
+                                    text-ge-text1 border-r border-ge-border
+                                    whitespace-nowrap min-w-[132px]
+                                    ${i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}`}>
+                      {r.label}
+                      {r.quality !== 'ok' && (
+                        <MdWarningAmber className="inline ml-1 text-[12px] text-amber-400"
+                                        title={r.note} />
+                      )}
+                    </td>
+                    {sheet.columns.map(c => (
+                      <td key={c.name}
+                          className="text-right px-2.5 py-1.5 tabular-nums
+                                     whitespace-nowrap border-l border-ge-border2/40">
+                        <Cell row={r} col={c} />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="text-[11px] text-ge-text3 pt-2">
+            {sheet.archived} period(s) archived. A dash is a tag that wrote
+            nothing for that period — not a reading of zero.
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+/** One cell: the tag's figure, or a dash where the tag wrote nothing. */
+function Cell({ row, col }) {
+  const v = col.text ? row.texts?.[col.name] : row.values?.[col.name]
+  if (v === null || v === undefined) {
+    return <span className="text-ge-text3">—</span>
+  }
+  if (col.text) return <span className="text-ge-text1">{v}</span>
+  return (
+    <span className="text-ge-text1">
+      {v.toLocaleString(undefined, {
+        minimumFractionDigits: col.dp, maximumFractionDigits: col.dp,
+      })}
+    </span>
   )
 }
 
