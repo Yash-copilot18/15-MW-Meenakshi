@@ -171,12 +171,7 @@ export default function DGRReports() {
       </div>
 
       <div className="card">
-        <div className="card-title">
-          Plant Parameter Sheet
-          <span className="ml-2 normal-case tracking-normal text-[11px] text-ge-text3">
-            every archived tag — scroll sideways
-          </span>
-        </div>
+        <div className="card-title">Plant Parameter Sheet</div>
 
         {(busy || error) && <Message busy={busy} error={error} />}
 
