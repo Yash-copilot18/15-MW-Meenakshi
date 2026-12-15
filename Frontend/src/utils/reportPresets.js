@@ -15,8 +15,10 @@
 // equipment (see `tags: 'all'`).
 //
 // Imported by:
-//   · pages/Reports/Reports.jsx    — Report Automation screen
-//   · pages/Scheduled/Scheduled.jsx — Create/Edit Schedule form
+//   · pages/Reports/Reports.jsx — Report Automation screen
+//
+// It was also used by the Create/Edit Schedule form, which went with the
+// Scheduled Reports page when that was removed from the UI.
 
 import { DEFAULT_AGG } from './intervals'
 

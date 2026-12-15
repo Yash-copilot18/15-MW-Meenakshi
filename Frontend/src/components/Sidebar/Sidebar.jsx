@@ -2,7 +2,7 @@
 import React from 'react'
 import { NavLink } from 'react-router-dom'
 import {
-  MdDashboard, MdBarChart, MdAssignment, MdAnalytics, MdTune, MdSchedule,
+  MdDashboard, MdBarChart, MdAssignment,
   MdSettings, MdChevronLeft, MdChevronRight } from 'react-icons/md'
 import { useApp } from '../../utils/AppContext'
 
@@ -13,11 +13,15 @@ import { useApp } from '../../utils/AppContext'
 // item rather than a parent, so the page it used to sit under is now the page
 // itself.
 //
-// Two entries from the reference layout are deliberately absent. This plant has
-// no generation forecast — the archive starts 2026-10-22, too short for the
+// Several entries from the reference layout are deliberately absent. This plant
+// has no generation forecast — the archive starts 2026-10-22, too short for the
 // model to be validated honestly — and no user management. A menu item for
 // either would be a promise the application cannot keep, so ADMIN has nothing
 // in it and does not render.
+//
+// Analytics, Preconfigured Reports and Scheduled Reports were removed from the
+// UI. Their routes are gone with them, so the paths no longer resolve and fall
+// through to the Dashboard. MONITORING now has no items and does not render.
 //
 // `hidden: true` keeps an item out of the sidebar while leaving its route
 // reachable by URL.
@@ -25,9 +29,6 @@ const NAV_ITEMS = [
   { label: 'Dashboard',             path: '/dashboard',     icon: MdDashboard, group: 'Operations' },
   { label: 'Reports',               path: '/reports',       icon: MdBarChart,  group: 'Operations' },
   { label: 'DGR Reports',           path: '/dgr',           icon: MdAssignment, group: 'Operations' },
-  { label: 'Analytics',             path: '/analytics',     icon: MdAnalytics, group: 'Operations' },
-  { label: 'Preconfigured Reports', path: '/preconfigured', icon: MdTune,      group: 'Operations' },
-  { label: 'Scheduled Reports',     path: '/scheduled',     icon: MdSchedule,  group: 'Monitoring' },
   { label: 'Settings',              path: '/settings',      icon: MdSettings,  group: 'Admin', hidden: true },
 ]
 

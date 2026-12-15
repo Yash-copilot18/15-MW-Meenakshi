@@ -8,13 +8,14 @@ import { Spinner } from '../components/Common'
 //
 // Settings has no sidebar entry but keeps its route, so a bookmarked URL still
 // works. Everything else here is reachable from the sidebar.
+//
+// Analytics, Preconfigured Reports and Scheduled Reports were removed. They have
+// no route rather than a hidden one, so an old bookmark falls through the
+// catch-all to the Dashboard instead of reaching a page the UI no longer offers.
 import Dashboard from '../pages/Dashboard/Dashboard'
 
 const Reports       = lazy(() => import('../pages/Reports/Reports'))
 const DGRReports    = lazy(() => import('../pages/DGRReports/DGRReports'))
-const Analytics     = lazy(() => import('../pages/Analytics/Analytics'))
-const Preconfigured = lazy(() => import('../pages/Preconfigured/Preconfigured'))
-const Scheduled     = lazy(() => import('../pages/Scheduled/Scheduled'))
 const Settings      = lazy(() => import('../pages/Settings/Settings'))
 
 /** Shown for the moment a page's chunk is in flight. */
@@ -34,9 +35,6 @@ export default function AppRoutes() {
         <Route path="/dashboard"     element={<Dashboard />} />
         <Route path="/reports"       element={<Reports />} />
         <Route path="/dgr"           element={<DGRReports />} />
-        <Route path="/analytics"     element={<Analytics />} />
-        <Route path="/preconfigured" element={<Preconfigured />} />
-        <Route path="/scheduled"     element={<Scheduled />} />
         <Route path="/settings"      element={<Settings />} />
         <Route path="*"              element={<Navigate to="/dashboard" replace />} />
       </Routes>
