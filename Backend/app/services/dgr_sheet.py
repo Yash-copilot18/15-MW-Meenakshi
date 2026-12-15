@@ -476,6 +476,11 @@ def sheet(rows: Sequence[SheetRow], title: str, from_dt: date,
         "title":   title,
         "from":    from_dt.strftime(report_excel.DATE_FORMAT),
         "to":      to_dt.strftime(report_excel.DATE_FORMAT),
+        # The daily sheet defaults to the newest archived day when no date is
+        # asked for, so the page needs the day it actually got back in the form
+        # a date input understands.
+        "from_iso": from_dt.isoformat(),
+        "to_iso":   to_dt.isoformat(),
         "columns": [{"name": c.name, "label": c.label, "unit": c.unit,
                      "dp": c.dp, "text": c.rule == TEXT} for c in COLUMNS],
         "rows":    [r.as_dict() for r in rows],

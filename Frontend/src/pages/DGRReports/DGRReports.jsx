@@ -1,28 +1,32 @@
 // src/pages/DGRReports/DGRReports.jsx
 //
-// Generation reports — Daily, Monthly and Yearly, per inverter.
+// Generation reports — the plant's DGR parameter sheet, daily, monthly and
+// yearly.
 //
-// Every figure comes from /api/v1/generation, which counts the archive in one
-// place so the three views reconcile: a month is the sum of its days, a year
-// the sum of its months.
+// The page is one table: every tag the archive carries, laid across the page,
+// with one row for a day, a row for each archived day of a month, and twelve
+// rows for a year. That is how the plant reads a DGR, and it is the only thing
+// this page shows — the per-inverter summary tables and the KPI tiles that
+// used to sit above it were removed at the plant's request.
 //
-// Nothing here is invented, and nothing questionable is printed as though it
-// were solid. The archive carries two faults - a TODAY tag that sometimes
-// mirrors the lifetime counter, and gaps of up to 64 hours - so a figure the
-// backend cannot vouch for arrives flagged, and this page shows the flag next
-// to the number with the reason behind it. A day nobody recorded shows a dash,
-// never a zero: a plant that generated nothing and a plant nobody was watching
-// look identical in a total, and only one of them is a problem.
+// Figures come from /api/v1/generation/sheet, which counts the archive in one
+// place, so a day, a month and a year cannot disagree. Nothing is invented: a
+// tag that wrote nothing for a period shows a dash, never a zero, because a
+// plant that generated nothing and a plant nobody was watching look identical
+// in a total and only one of them is a problem.
+//
+// The backend still works out whether a period is short or the export meter
+// disagrees, and still sends it on every row as `quality` and `note`. The page
+// deliberately does not render those — see the commit that removed the marks —
+// but they are there to show again if the plant ever wants them back.
 
 import React from 'react'
 import { MdFileDownload } from 'react-icons/md'
-import { PageHeader, FormRow, FormGroup, DataTable, Spinner } from '../../components/Common'
+import { PageHeader, FormRow, FormGroup, Spinner } from '../../components/Common'
 // Note: `api` unwraps responses (api.js:18 - `res => res.data`), so every call
 // below resolves to the report body itself, not to an axios response.
 import {
-  fetchDailyGeneration, fetchMonthlyGeneration, fetchYearlyGeneration,
   fetchGenerationYears, fetchGenerationMonths,
-  dailyGenerationExcelUrl, monthlyGenerationExcelUrl, yearlyGenerationExcelUrl,
   fetchDailySheet, fetchMonthlySheet, fetchYearlySheet,
   dailySheetExcelUrl, monthlySheetExcelUrl, yearlySheetExcelUrl,
 } from '../../services/api'
@@ -32,43 +36,6 @@ const VIEWS = [
   { key: 'monthly', label: 'Monthly' },
   { key: 'yearly',  label: 'Yearly' },
 ]
-
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December']
-
-const num = (v, dp = 3) =>
-  v === null || v === undefined ? '—'
-    : v.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp })
-
-/** A figure. A dash where the archive holds nothing for the period.
- *
- * The page shows the number and nothing else. The backend still works out
- * whether a day is short or the meter disagrees, and still sends it - see
- * `quality` and `note` on every row - so the marks can come back by rendering
- * those fields again. The figures themselves were never changed by the marks:
- * a day whose archive stops early reports what it recorded, which is less than
- * the plant made.
- */
-function Figure({ mwh }) {
-  if (mwh === null || mwh === undefined) {
-    return <span className="text-ge-text3" title="Nothing archived for this period">—</span>
-  }
-  return <span>{num(mwh)}</span>
-}
-
-function Tile({ label, value, unit, tone = '' }) {
-  return (
-    <div className="card !p-3">
-      <div className="text-[10px] font-semibold text-ge-text3 uppercase tracking-widest">
-        {label}
-      </div>
-      <div className="mt-1.5 flex items-baseline gap-1">
-        <span className={`text-xl font-semibold ${tone || 'text-ge-text2'}`}>{value}</span>
-        {unit && <span className="text-[11px] text-ge-text3">{unit}</span>}
-      </div>
-    </div>
-  )
-}
 
 function Message({ busy, error, empty }) {
   if (busy) return <div className="flex items-center gap-2 py-8 justify-center text-ge-text3"><Spinner /> Reading the archive…</div>
@@ -86,7 +53,7 @@ export default function DGRReports() {
   const [year, setYear] = React.useState(null)
   const [month, setMonth] = React.useState(null)
 
-  const [data, setData] = React.useState(null)
+  const [sheet, setSheet] = React.useState(null)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState(null)
   const req = React.useRef(0)
@@ -116,40 +83,40 @@ export default function DGRReports() {
 
   React.useEffect(() => {
     const id = ++req.current
-    const call = view === 'daily' ? fetchDailyGeneration(date || undefined)
-      : view === 'monthly' ? (month && year ? fetchMonthlyGeneration(month, year) : null)
-        : (year ? fetchYearlyGeneration(year) : null)
+    const call = view === 'daily' ? fetchDailySheet(date || undefined)
+      : view === 'monthly' ? (month && year ? fetchMonthlySheet(month, year) : null)
+        : (year ? fetchYearlySheet(year) : null)
     if (!call) return
-    // Drop the previous view's payload before fetching. The three views carry
-    // different shapes, and rendering the old one against the new view puts
+    // Drop the previous period's payload before fetching: the three views carry
+    // different row shapes, and rendering the old one against the new view puts
     // undefined through the table while the request is in flight.
-    setBusy(true); setError(null); setData(null)
+    setBusy(true); setError(null); setSheet(null)
     call
-      .then(body => { if (id === req.current) { setData(body); setBusy(false) } })
+      .then(body => { if (id === req.current) { setSheet(body); setBusy(false) } })
       .catch(e => {
         if (id !== req.current) return
         // The interceptor has already turned the backend's detail into the
         // Error's message, so there is no response object left to dig into.
-        setError(e?.message || 'The report could not be read.')
-        setData(null); setBusy(false)
+        setError(e?.message || 'The sheet could not be read.')
+        setSheet(null); setBusy(false)
       })
   }, [view, date, month, year])
 
   // On the first daily load the backend picks the newest archived day; adopt it
   // so the date box shows what is actually on screen.
   React.useEffect(() => {
-    if (view === 'daily' && !date && data?.date) setDate(data.date)
-  }, [view, data, date])
+    if (view === 'daily' && !date && sheet?.from_iso) setDate(sheet.from_iso)
+  }, [view, sheet, date])
 
-  const excelUrl = view === 'daily' ? dailyGenerationExcelUrl(date || undefined)
-    : view === 'monthly' ? monthlyGenerationExcelUrl(month, year)
-      : yearlyGenerationExcelUrl(year)
+  const excelUrl = view === 'daily' ? dailySheetExcelUrl(date || undefined)
+    : view === 'monthly' ? monthlySheetExcelUrl(month, year)
+      : yearlySheetExcelUrl(year)
 
   return (
     <>
       <PageHeader
         title="Generation Reports"
-        subtitle="Per-inverter generation — daily, monthly and yearly"
+        subtitle="Plant parameter sheet — daily, monthly and yearly"
       >
         <div className="flex gap-1">
           {VIEWS.map(v => (
@@ -203,113 +170,75 @@ export default function DGRReports() {
         </FormRow>
       </div>
 
-      {(busy || error) && <div className="card mb-3"><Message busy={busy} error={error} /></div>}
-
-      {!busy && !error && data && view === 'daily'   && <Daily   data={data} />}
-      {!busy && !error && data && view === 'monthly' && <Monthly data={data} />}
-      {!busy && !error && data && view === 'yearly'  && <Yearly  data={data} />}
-
-      {!busy && !error && data && (
-        <ParameterSheet view={view} date={date} month={month} year={year} />
-      )}
-    </>
-  )
-}
-
-/* ── The DGR parameter sheet ─────────────────────────────────────────────── */
-// Every archived tag across the page, which is how the plant reads a DGR: one
-// row for a day, a row for each archived day of a month, twelve for a year.
-// Seventy-two columns will not fit the window, so the table scrolls sideways
-// with the period column pinned - the same shape the workbook freezes to.
-
-function ParameterSheet({ view, date, month, year }) {
-  const [sheet, setSheet] = React.useState(null)
-  const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState(null)
-
-  React.useEffect(() => {
-    const call = view === 'daily' ? fetchDailySheet(date || undefined)
-      : view === 'monthly' ? (month && year ? fetchMonthlySheet(month, year) : null)
-        : (year ? fetchYearlySheet(year) : null)
-    if (!call) return
-
-    let live = true
-    setBusy(true); setError(null); setSheet(null)
-    call
-      .then(body => { if (live) setSheet(body) })
-      .catch(e => { if (live) setError(e?.message || 'Could not load the sheet.') })
-      .finally(() => { if (live) setBusy(false) })
-    return () => { live = false }
-  }, [view, date, month, year])
-
-  const excel = view === 'daily' ? dailySheetExcelUrl(date || undefined)
-    : view === 'monthly' ? monthlySheetExcelUrl(month, year)
-      : yearlySheetExcelUrl(year)
-
-  return (
-    <div className="card mt-3">
-      <div className="flex items-center justify-between mb-2">
-        <div className="card-title mb-0">
+      <div className="card">
+        <div className="card-title">
           Plant Parameter Sheet
           <span className="ml-2 normal-case tracking-normal text-[11px] text-ge-text3">
             every archived tag — scroll sideways
           </span>
         </div>
-        <a href={excel} className="btn-secondary text-[11px] py-1 px-2.5 flex items-center gap-1.5">
-          <MdFileDownload className="text-sm" /> Excel
-        </a>
+
+        {(busy || error) && <Message busy={busy} error={error} />}
+
+        {!busy && !error && sheet && (
+          sheet.rows.length === 0
+            ? <Message empty />
+            : <SheetTable sheet={sheet} firstLabel={view === 'yearly' ? 'Month' : 'Date'} />
+        )}
       </div>
+    </>
+  )
+}
 
-      {(busy || error) && <Message busy={busy} error={error} />}
+/* ── The table ───────────────────────────────────────────────────────────── */
+// Seventy-two columns will not fit the window, so it scrolls sideways with the
+// period column pinned — the same shape the workbook freezes to.
 
-      {!busy && !error && sheet && (
-        <>
-          <div className="overflow-x-auto border border-ge-border2 rounded">
-            <table className="text-[11px] border-collapse min-w-full">
-              <thead>
-                <tr className="bg-ge-elevated">
-                  <th className="sticky left-0 z-20 bg-ge-elevated text-left font-semibold
-                                 text-ge-text2 uppercase tracking-wider px-2.5 py-2
-                                 border-r border-ge-border whitespace-nowrap
-                                 min-w-[132px]">
-                    {view === 'yearly' ? 'Month' : 'Date'}
-                  </th>
-                  {sheet.columns.map(c => (
-                    <th key={c.name}
-                        className="text-right font-semibold text-ge-text2 px-2.5 py-2
-                                   whitespace-nowrap border-l border-ge-border2/40">
-                      <div className="uppercase tracking-wider">{c.label}</div>
-                      {c.unit && (
-                        <div className="normal-case tracking-normal text-ge-text3
-                                        font-normal">({c.unit})</div>
-                      )}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sheet.rows.map((r, i) => (
-                  <tr key={r.label} className={i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}>
-                    <td className={`sticky left-0 z-10 px-2.5 py-1.5 font-medium
-                                    text-ge-text1 border-r border-ge-border
-                                    whitespace-nowrap min-w-[132px]
-                                    ${i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}`}>
-                      {r.label}
-                    </td>
-                    {sheet.columns.map(c => (
-                      <td key={c.name}
-                          className="text-right px-2.5 py-1.5 tabular-nums
-                                     whitespace-nowrap border-l border-ge-border2/40">
-                        <Cell row={r} col={c} />
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
+function SheetTable({ sheet, firstLabel }) {
+  return (
+    <div className="overflow-x-auto border border-ge-border2 rounded">
+      <table className="text-[11px] border-collapse min-w-full">
+        <thead>
+          <tr className="bg-ge-elevated">
+            <th className="sticky left-0 z-20 bg-ge-elevated text-left font-semibold
+                           text-ge-text2 uppercase tracking-wider px-2.5 py-2
+                           border-r border-ge-border whitespace-nowrap
+                           min-w-[132px]">
+              {firstLabel}
+            </th>
+            {sheet.columns.map(c => (
+              <th key={c.name}
+                  className="text-right font-semibold text-ge-text2 px-2.5 py-2
+                             whitespace-nowrap border-l border-ge-border2/40">
+                <div className="uppercase tracking-wider">{c.label}</div>
+                {c.unit && (
+                  <div className="normal-case tracking-normal text-ge-text3
+                                  font-normal">({c.unit})</div>
+                )}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {sheet.rows.map((r, i) => (
+            <tr key={r.label} className={i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}>
+              <td className={`sticky left-0 z-10 px-2.5 py-1.5 font-medium
+                              text-ge-text1 border-r border-ge-border
+                              whitespace-nowrap min-w-[132px]
+                              ${i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}`}>
+                {r.label}
+              </td>
+              {sheet.columns.map(c => (
+                <td key={c.name}
+                    className="text-right px-2.5 py-1.5 tabular-nums
+                               whitespace-nowrap border-l border-ge-border2/40">
+                  <Cell row={r} col={c} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   )
 }
@@ -327,178 +256,5 @@ function Cell({ row, col }) {
         minimumFractionDigits: col.dp, maximumFractionDigits: col.dp,
       })}
     </span>
-  )
-}
-
-/* ── Daily ──────────────────────────────────────────────────────────────── */
-
-function Daily({ data }) {
-  const rows = (data.inverters || []).map((inv, i) => ({ ...inv, sno: i + 1 }))
-  const ratio = data.meter_ratio
-
-  return (
-    <>
-      <div className="card-title">Day Summary</div>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-4">
-        <Tile label="Day Generation" value={num(data.total_mwh)} unit="MWh" />
-        <Tile label="Metered Export" value={num(data.meter_mwh)} unit="MWh" />
-        <Tile
-          label="Inverter / Meter"
-          value={ratio ? ratio.toFixed(3) : '—'}
-          tone={ratio ? 'text-emerald-400' : ''}
-        />
-        <Tile label="Insolation" value={num(data.insolation, 2)} unit="kWh/m²" />
-      </div>
-
-      <div className="card mb-3">
-        <div className="card-title">
-          Inverter Daily Generation — {data.date_display || data.date}
-        </div>
-        <DataTable
-          fixed
-          columns={[
-            { key: 'sno', label: 'S.NO', align: 'center', width: '12%' },
-            { key: 'label', label: 'INVERTER', align: 'center', width: '44%' },
-            {
-              key: 'mwh', label: 'DAILY GENERATION (MWh)', align: 'right', width: '44%',
-              render: (_v, r) => <Figure mwh={r.mwh} />,
-            },
-          ]}
-          rows={rows}
-          emptyMsg="Nothing archived for this day."
-        />
-        <div className="flex items-center justify-between px-1 pt-2 border-t border-ge-border2 mt-1">
-          <span className="text-[11px] font-semibold text-ge-text2 uppercase tracking-wider">
-            Total
-          </span>
-          <span className="text-[13px] font-semibold text-ge-text1">
-            {num(data.total_mwh)} MWh
-          </span>
-        </div>
-      </div>
-
-      <MeterNote data={data} />
-    </>
-  )
-}
-
-function MeterNote({ data }) {
-  if (data.meter_mwh === null || data.meter_mwh === undefined) {
-    return (
-      <div className="card">
-        <div className="text-[11px] text-ge-text3">
-          The plant export meter reported no usable figure for this day, so the
-          inverter total has no independent cross-check here.
-        </div>
-      </div>
-    )
-  }
-  return (
-    <div className="card">
-      <div className="text-[11px] text-ge-text3">
-        Cross-check: the inverters total <strong className="text-ge-text2">{num(data.total_mwh)} MWh</strong>
-        {' '}against <strong className="text-ge-text2">{num(data.meter_mwh)} MWh</strong> at the plant
-        export meter — a ratio of {data.meter_ratio?.toFixed(3) ?? '—'}.
-        {data.meter_agrees
-          ? ' That gap is the expected transformer and line loss.'
-          : ' That is wider than transformer loss explains; treat the day with care.'}
-      </div>
-    </div>
-  )
-}
-
-/* ── Monthly and Yearly share one matrix ────────────────────────────────── */
-
-function Matrix({ title, firstLabel, rows, invs, totals, footer }) {
-  return (
-    <div className="card mb-3">
-      <div className="card-title">{title}</div>
-      <DataTable
-        columns={[
-          { key: 'label', label: firstLabel, align: 'left' },
-          ...invs.map((i, n) => ({
-            key: i.id || `inv${n}`, label: `${i.label} (MWh)`, align: 'right',
-            render: (_v, r) => {
-              const cell = r.cells[i.id] || {}
-              return <Figure mwh={cell.mwh} />
-            },
-          })),
-          {
-            key: 'total', label: 'TOTAL (MWh)', align: 'right',
-            render: v => <strong>{num(v)}</strong>,
-          },
-        ]}
-        rows={rows}
-        emptyMsg="Nothing archived for this period."
-      />
-      <div className="flex items-center justify-between px-1 pt-2 border-t border-ge-border2 mt-1">
-        <span className="text-[11px] font-semibold text-ge-text2 uppercase tracking-wider">
-          Total
-        </span>
-        <span className="text-[13px] font-semibold text-ge-text1">
-          {num(totals.total_mwh)} MWh
-        </span>
-      </div>
-      {footer && <div className="text-[11px] text-ge-text3 pt-2">{footer}</div>}
-    </div>
-  )
-}
-
-function Monthly({ data }) {
-  const invs = data.inverters || []
-  // Only days the archive reached. A month part-way through was printing a row
-  // of dashes for every day still to come, which buries the days that have data.
-  const rows = (data.days || []).filter(d => d.total_mwh !== null).map(d => ({
-    label: d.date_display || d.date,
-    cells: Object.fromEntries((d.inverters || []).map(i => [i.inverter, i])),
-    total: d.total_mwh,
-    quality: 'ok',
-    note: '',
-  }))
-  const t = data.totals || {}
-  return (
-    <>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-4">
-        <Tile label="Month Generation" value={num(t.total_mwh)} unit="MWh" />
-        <Tile label="Days Archived" value={`${t.days_with_data ?? 0} / ${t.days_in_range ?? 0}`} />
-        <Tile label="Daily Average"
-          value={t.days_with_data ? num(t.total_mwh / t.days_with_data) : '—'} unit="MWh" />
-      </div>
-      <Matrix
-        title={`Inverter Monthly Generation — ${data.month_name} ${data.year}`}
-        firstLabel="DATE" rows={rows} invs={invs} totals={t}
-        footer={`${t.days_with_data ?? 0} day(s) archived of ${t.days_in_range ?? 0}.`}
-      />
-    </>
-  )
-}
-
-function Yearly({ data }) {
-  const invs = data.inverters || []
-  const rows = (data.months || []).map(m => ({
-    label: `${m.month_name} ${data.year}`,
-    cells: Object.fromEntries(invs.map(i => [i.id, {
-      mwh: m.inverters?.[i.id],
-      suspect: false,
-      reason: '',
-    }])),
-    total: m.total_mwh,
-    quality: 'ok',
-    note: '',
-  }))
-  const t = data.totals || {}
-  return (
-    <>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-4">
-        <Tile label="Year Generation" value={num(t.total_mwh)} unit="MWh" />
-        <Tile label="Months With Data" value={(data.months || []).length} />
-        <Tile label="Days Archived" value={`${t.days_with_data ?? 0} / ${t.days_in_range ?? 0}`} />
-      </div>
-      <Matrix
-        title={`Inverter Yearly Generation — ${data.year}`}
-        firstLabel="MONTH" rows={rows} invs={invs} totals={t}
-        footer={`${t.days_with_data ?? 0} day(s) archived of ${t.days_in_range ?? 0} in the year.`}
-      />
-    </>
   )
 }
