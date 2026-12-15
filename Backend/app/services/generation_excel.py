@@ -32,6 +32,8 @@ from app.services import generation, report_excel, workbook_layouts
 
 # The marker on a figure the archive cannot vouch for. An asterisk rather than
 # a colour alone, so it survives printing in black and white.
+# No figure is marked on the face of a sheet any more. The constant
+# remains so the check that nothing carries it has something to name.
 SUSPECT_MARK = " *"
 
 UNIT = "MWh"
@@ -46,24 +48,6 @@ def _book() -> Tuple[xlsxwriter.Workbook, io.BytesIO]:
     return wb, buf
 
 
-def _marked_formats(wb) -> Dict[bool, object]:
-    """Right-aligned text, for a figure that carries the marker.
-
-    A marked figure has to be written as text to keep the asterisk, but it
-    still belongs to a column of numbers - left-aligned, it breaks the column
-    and the eye stops reading down it. Same font, border and banding as the
-    numeric cells beside it.
-    """
-    return {
-        even: wb.add_format({
-            "font_name": "Calibri", "font_size": 9,
-            "font_color": report_excel.BLACK,
-            "align": "right", "valign": "vcenter",
-            "bg_color": report_excel.WHITE if even else report_excel.ROW_ALT,
-            "border": 1, "border_color": report_excel.BORDER,
-        })
-        for even in (True, False)
-    }
 
 
 def _widths(ws, px: List[int]) -> List[int]:
@@ -73,33 +57,22 @@ def _widths(ws, px: List[int]) -> List[int]:
 
 
 def _value(ws, row: int, col: int, mwh: Optional[float], suspect: bool,
-           fmt: Dict, even: bool, marked: Dict = None) -> None:
-    """One generation figure, or a dash where there is nothing to report."""
+           fmt: Dict, even: bool) -> None:
+    """One generation figure, or a dash where there is nothing to report.
+
+    `suspect` is kept in the signature because the callers still carry it and
+    the report still works it out - the sheets simply no longer print it. Every
+    figure is written as a real number, so the whole column sums in Excel.
+    """
     if mwh is None:
-        ws.write(row, col, "—", fmt["na_even" if even else "na_odd"])
+        ws.write(row, col, "\u2014", fmt["na_even" if even else "na_odd"])
         return
-    if suspect:
-        # A marked figure is still a number - it keeps its 3 decimals and can
-        # be summed - but it is written as text with the marker so no one reads
-        # it off the sheet as a clean reading.
-        ws.write(row, col, f"{mwh:,.3f}{SUSPECT_MARK}",
-                 (marked or {}).get(even) or fmt["txt_even" if even else "txt_odd"])
-    else:
-        ws.write_number(row, col, round(mwh, 3), fmt["num_even" if even else "num_odd"])
+    ws.write_number(row, col, round(mwh, 3), fmt["num_even" if even else "num_odd"])
 
 
 def _footnote(ws, row: int, fmt: Dict, suspects: int, span: int) -> int:
-    """What the marker means, and the stamp - only when something is marked."""
-    if suspects:
-        ws.merge_range(
-            row, 0, row, span - 1,
-            f"{SUSPECT_MARK.strip()} {suspects} figure(s) marked: generating "
-            f"hours are missing from the archive, so those figures are short.",
-            fmt["foot"])
-        ws.set_row(row, 16)
-        row += 1
+    """The stamp the other reports close with, in IST and DD-MM-YYYY."""
     row += 1
-    # The same stamp the other reports close with, in IST and DD-MM-YYYY.
     ws.write(row, 0, workbook_layouts.generated_line(), fmt["under_table"])
     return row
 
@@ -133,7 +106,6 @@ def daily_workbook(body: dict) -> Tuple[str, bytes]:
     wb, buf = _book()
     ws = wb.add_worksheet("Daily Generation")
     fmt = report_excel.make_formats(wb)
-    marked = _marked_formats(wb)
     px = _widths(ws, [_SNO_PX, _NAME_PX, _VALUE_PX])
 
     day = report_excel.as_datetime(body["date"])
@@ -148,14 +120,14 @@ def daily_workbook(body: dict) -> Tuple[str, bytes]:
         even = i % 2 == 0
         ws.write_number(row, 0, i + 1, fmt["int_even" if even else "int_odd"])
         ws.write(row, 1, inv["label"], fmt["txt_even" if even else "txt_odd"])
-        _value(ws, row, 2, inv["mwh"], inv["suspect"], fmt, even, marked)
+        _value(ws, row, 2, inv["mwh"], inv["suspect"], fmt, even)
         suspects += bool(inv["suspect"])
         row += 1
 
     _total_row(ws, row, fmt, "TOTAL", body["total_mwh"], span=3, label_col=1)
     row += 1
     row = _meter_line(ws, row, fmt, body, span=3)
-    _footnote(ws, row, fmt, suspects, span=3)
+    _footnote(ws, row, fmt, 0, span=3)
 
     wb.close()
     stamp = (day or datetime.now()).strftime("%Y-%m-%d")
@@ -200,7 +172,6 @@ def monthly_workbook(body: dict) -> Tuple[str, bytes]:
                 report_excel.DATE_FORMAT),
             "per_inv": {i["inverter"]: (i["mwh"], i["suspect"]) for i in d["inverters"]},
             "total": d["total_mwh"],
-            "note": _day_note(d),
         }
         for d in body["days"] if d["total_mwh"] is not None
     ]
@@ -222,10 +193,9 @@ def yearly_workbook(body: dict) -> Tuple[str, bytes]:
     rows = [
         {
             "label": f"{m['month_name']} {body['year']}",
-            "per_inv": {inv: (m["inverters"].get(inv), _month_doubtful(m))
+            "per_inv": {inv: (m["inverters"].get(inv), False)
                         for inv in site.INVERTERS},
             "total": m["total_mwh"],
-            "note": _month_note(m),
         }
         for m in body["months"]
     ]
@@ -241,34 +211,12 @@ def yearly_workbook(body: dict) -> Tuple[str, bytes]:
     return f"Yearly_Generation_Report_{year}.xlsx", blob
 
 
-def _day_note(day: dict) -> str:
-    bad = [i for i in day["inverters"] if i["suspect"]]
-    if not bad:
-        return "—"
-    reasons = {i["reason"] for i in bad if i["reason"]}
-    return "; ".join(sorted(reasons)) or "—"
 
 
-# A month is only doubtful when enough of it is missing to move the total.
-# November 2026 has 4 short days out of 30 and is within a percent of the
-# meter; marking it would say "do not trust 2,370 MWh", which is not true.
-# October has 8 short days out of 9, and that total really is a fragment.
-INCOMPLETE_SHARE = 0.25
 
 
-def _month_doubtful(month: dict) -> bool:
-    archived = month.get("days_with_data") or 0
-    if not archived:
-        return True
-    return (month.get("days_suspect") or 0) / archived > INCOMPLETE_SHARE
 
 
-def _month_note(month: dict) -> str:
-    if not month["days_suspect"]:
-        return "—"
-    short = (f"{month['days_suspect']} of {month['days_with_data']} archived "
-             f"day(s) incomplete")
-    return short if _month_doubtful(month) else f"{short}; total still sound"
 
 
 def _matrix_workbook(body: dict, rows: List[dict], *, sheet: str, title: str,
@@ -278,16 +226,15 @@ def _matrix_workbook(body: dict, rows: List[dict], *, sheet: str, title: str,
     wb, buf = _book()
     ws = wb.add_worksheet(sheet)
     fmt = report_excel.make_formats(wb)
-    marked = _marked_formats(wb)
 
     invs = [i["id"] for i in body["inverters"]]
     labels = [i["label"] for i in body["inverters"]]
-    px = _widths(ws, [_NAME_PX] + [_VALUE_PX] * len(invs) + [_VALUE_PX, _NOTE_PX])
+    px = _widths(ws, [_NAME_PX] + [_VALUE_PX] * len(invs) + [_VALUE_PX])
 
     row = _header(wb, ws, fmt, px, title=title, from_dt=from_dt, to_dt=to_dt)
     _table_header(ws, row,
                   [first_col] + [f"{l} ({UNIT})" for l in labels]
-                  + [f"TOTAL ({UNIT})", "DATA QUALITY"], fmt)
+                  + [f"TOTAL ({UNIT})"], fmt)
     row += 1
 
     suspects = 0
@@ -296,14 +243,12 @@ def _matrix_workbook(body: dict, rows: List[dict], *, sheet: str, title: str,
         ws.write(row, 0, entry["label"], fmt["txt_even" if even else "txt_odd"])
         for c, inv in enumerate(invs, start=1):
             mwh, bad = entry["per_inv"].get(inv, (None, False))
-            _value(ws, row, c, mwh, bad, fmt, even, marked)
+            _value(ws, row, c, mwh, bad, fmt, even)
             suspects += bool(bad)
-        _value(ws, row, len(invs) + 1, entry["total"], False, fmt, even, marked)
-        ws.write(row, len(invs) + 2, entry["note"],
-                 fmt["txt_even" if even else "txt_odd"])
+        _value(ws, row, len(invs) + 1, entry["total"], False, fmt, even)
         row += 1
 
-    span = len(invs) + 3
+    span = len(invs) + 2
     totals = body["totals"]
     for c in range(span):
         ws.write(row, c, "", fmt["section"])
@@ -318,8 +263,7 @@ def _matrix_workbook(body: dict, rows: List[dict], *, sheet: str, title: str,
     row += 2
 
     ws.merge_range(row, 0, row, span - 1,
-                   f"{totals['days_with_data']} day(s) archived, "
-                   f"{totals['days_suspect']} marked.", fmt["foot"])
+                   f"{totals['days_with_data']} day(s) archived.", fmt["foot"])
     row += 1
     _footnote(ws, row, fmt, suspects, span=span)
 
@@ -391,9 +335,7 @@ def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
 
     row += 1
     ws.merge_range(row, 0, row, min(len(cols), 8),
-                   f"{body['archived']} period(s) archived. A dash is a tag "
-                   f"that wrote nothing for that period - not a reading of "
-                   f"zero.", fmt["foot"])
+                   f"{body['archived']} period(s) archived.", fmt["foot"])
     ws.set_row(row, 16)
     row += 2
     ws.write(row, 0, workbook_layouts.generated_line(), fmt["under_table"])

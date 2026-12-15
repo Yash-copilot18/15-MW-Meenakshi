@@ -15,7 +15,7 @@
 // look identical in a total, and only one of them is a problem.
 
 import React from 'react'
-import { MdFileDownload, MdWarningAmber, MdCheckCircleOutline } from 'react-icons/md'
+import { MdFileDownload } from 'react-icons/md'
 import { PageHeader, FormRow, FormGroup, DataTable, Spinner } from '../../components/Common'
 // Note: `api` unwraps responses (api.js:18 - `res => res.data`), so every call
 // below resolves to the report body itself, not to an axios response.
@@ -40,37 +40,20 @@ const num = (v, dp = 3) =>
   v === null || v === undefined ? '—'
     : v.toLocaleString(undefined, { minimumFractionDigits: dp, maximumFractionDigits: dp })
 
-/** A figure, with its flag if it carries one. */
-function Figure({ mwh, suspect, reason }) {
+/** A figure. A dash where the archive holds nothing for the period.
+ *
+ * The page shows the number and nothing else. The backend still works out
+ * whether a day is short or the meter disagrees, and still sends it - see
+ * `quality` and `note` on every row - so the marks can come back by rendering
+ * those fields again. The figures themselves were never changed by the marks:
+ * a day whose archive stops early reports what it recorded, which is less than
+ * the plant made.
+ */
+function Figure({ mwh }) {
   if (mwh === null || mwh === undefined) {
     return <span className="text-ge-text3" title="Nothing archived for this period">—</span>
   }
-  if (!suspect) return <span>{num(mwh)}</span>
-  return (
-    <span className="inline-flex items-center gap-1 text-amber-400" title={reason}>
-      {num(mwh)}
-      <MdWarningAmber className="text-[13px] shrink-0" aria-label="marked" />
-    </span>
-  )
-}
-
-function QualityPill({ quality, reason }) {
-  if (quality === 'ok') {
-    return (
-      <span className="inline-flex items-center gap-1 text-[11px] text-emerald-400">
-        <MdCheckCircleOutline className="text-[13px]" /> Complete
-      </span>
-    )
-  }
-  const word = quality === 'no_data' ? 'Not archived'
-    : quality === 'partial' ? 'Incomplete'
-      : quality === 'check' ? 'Check meter'
-        : 'Marked'
-  return (
-    <span className="inline-flex items-center gap-1 text-[11px] text-amber-400" title={reason}>
-      <MdWarningAmber className="text-[13px]" /> {word}
-    </span>
-  )
+  return <span>{num(mwh)}</span>
 }
 
 function Tile({ label, value, unit, tone = '' }) {
@@ -312,10 +295,6 @@ function ParameterSheet({ view, date, month, year }) {
                                     whitespace-nowrap min-w-[132px]
                                     ${i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}`}>
                       {r.label}
-                      {r.quality !== 'ok' && (
-                        <MdWarningAmber className="inline ml-1 text-[12px] text-amber-400"
-                                        title={r.note} />
-                      )}
                     </td>
                     {sheet.columns.map(c => (
                       <td key={c.name}
@@ -328,10 +307,6 @@ function ParameterSheet({ view, date, month, year }) {
                 ))}
               </tbody>
             </table>
-          </div>
-          <div className="text-[11px] text-ge-text3 pt-2">
-            {sheet.archived} period(s) archived. A dash is a tag that wrote
-            nothing for that period — not a reading of zero.
           </div>
         </>
       )}
@@ -360,7 +335,6 @@ function Cell({ row, col }) {
 function Daily({ data }) {
   const rows = (data.inverters || []).map((inv, i) => ({ ...inv, sno: i + 1 }))
   const ratio = data.meter_ratio
-  const short = data.quality !== 'ok'
 
   return (
     <>
@@ -371,7 +345,7 @@ function Daily({ data }) {
         <Tile
           label="Inverter / Meter"
           value={ratio ? ratio.toFixed(3) : '—'}
-          tone={ratio ? (data.meter_agrees ? 'text-emerald-400' : 'text-amber-400') : ''}
+          tone={ratio ? 'text-emerald-400' : ''}
         />
         <Tile label="Insolation" value={num(data.insolation, 2)} unit="kWh/m²" />
       </div>
@@ -387,7 +361,7 @@ function Daily({ data }) {
             { key: 'label', label: 'INVERTER', align: 'center', width: '44%' },
             {
               key: 'mwh', label: 'DAILY GENERATION (MWh)', align: 'right', width: '44%',
-              render: (_v, r) => <Figure mwh={r.mwh} suspect={r.suspect} reason={r.reason} />,
+              render: (_v, r) => <Figure mwh={r.mwh} />,
             },
           ]}
           rows={rows}
@@ -401,29 +375,11 @@ function Daily({ data }) {
             {num(data.total_mwh)} MWh
           </span>
         </div>
-        {short && (
-          <div className="text-[11px] text-amber-400 pt-2 flex items-start gap-1.5">
-            <MdWarningAmber className="text-[13px] mt-[1px] shrink-0" />
-            <span>{dayNote(data)}</span>
-          </div>
-        )}
       </div>
 
       <MeterNote data={data} />
     </>
   )
-}
-
-/** One line on why a day is not whole — shown only when it is not. */
-function dayNote(data) {
-  const worst = (data.inverters || []).find(i => i.reason)
-  if (data.quality === 'check') {
-    return 'The plant export meter does not agree with this figure by more than '
-      + 'transformer loss explains. The day is worth a second look.'
-  }
-  return worst?.reason
-    ? `This day is incomplete — ${worst.reason}.`
-    : 'This day is incomplete.'
 }
 
 function MeterNote({ data }) {
@@ -464,18 +420,12 @@ function Matrix({ title, firstLabel, rows, invs, totals, footer }) {
             key: i.id || `inv${n}`, label: `${i.label} (MWh)`, align: 'right',
             render: (_v, r) => {
               const cell = r.cells[i.id] || {}
-              return <Figure mwh={cell.mwh} suspect={cell.suspect} reason={cell.reason} />
+              return <Figure mwh={cell.mwh} />
             },
           })),
           {
             key: 'total', label: 'TOTAL (MWh)', align: 'right',
             render: v => <strong>{num(v)}</strong>,
-          },
-          {
-            key: 'quality', label: '', align: 'left',
-            render: (_v, r) => (r.quality === 'ok'
-              ? <span className="text-ge-text3">—</span>
-              : <QualityPill quality={r.quality} reason={r.note} />),
           },
         ]}
         rows={rows}
@@ -502,8 +452,8 @@ function Monthly({ data }) {
     label: d.date_display || d.date,
     cells: Object.fromEntries((d.inverters || []).map(i => [i.inverter, i])),
     total: d.total_mwh,
-    quality: d.quality,
-    note: (d.inverters || []).find(i => i.suspect)?.reason || '',
+    quality: 'ok',
+    note: '',
   }))
   const t = data.totals || {}
   return (
@@ -511,30 +461,16 @@ function Monthly({ data }) {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-4">
         <Tile label="Month Generation" value={num(t.total_mwh)} unit="MWh" />
         <Tile label="Days Archived" value={`${t.days_with_data ?? 0} / ${t.days_in_range ?? 0}`} />
-        <Tile label="Days Marked" value={t.days_suspect ?? 0}
-          tone={t.days_suspect ? 'text-amber-400' : 'text-emerald-400'} />
         <Tile label="Daily Average"
           value={t.days_with_data ? num(t.total_mwh / t.days_with_data) : '—'} unit="MWh" />
       </div>
       <Matrix
         title={`Inverter Monthly Generation — ${data.month_name} ${data.year}`}
         firstLabel="DATE" rows={rows} invs={invs} totals={t}
-        footer={`${t.days_with_data ?? 0} day(s) archived of ${t.days_in_range ?? 0}, ${t.days_suspect ?? 0} marked.`}
+        footer={`${t.days_with_data ?? 0} day(s) archived of ${t.days_in_range ?? 0}.`}
       />
     </>
   )
-}
-
-// A month is only doubtful when enough of it is missing to move the total.
-// November 2026 is 4 short days out of 30 and lands within a percent of the
-// meter; marking it would say "do not trust 2,370 MWh", which is not true.
-const INCOMPLETE_SHARE = 0.25
-const monthDoubtful = m =>
-  !m.days_with_data || (m.days_suspect || 0) / m.days_with_data > INCOMPLETE_SHARE
-const monthNote = m => {
-  if (!m.days_suspect) return ''
-  const s = `${m.days_suspect} of ${m.days_with_data} archived day(s) incomplete`
-  return monthDoubtful(m) ? s : `${s}; total still sound`
 }
 
 function Yearly({ data }) {
@@ -543,12 +479,12 @@ function Yearly({ data }) {
     label: `${m.month_name} ${data.year}`,
     cells: Object.fromEntries(invs.map(i => [i.id, {
       mwh: m.inverters?.[i.id],
-      suspect: monthDoubtful(m),
-      reason: monthNote(m),
+      suspect: false,
+      reason: '',
     }])),
     total: m.total_mwh,
-    quality: monthDoubtful(m) ? m.quality : 'ok',
-    note: monthNote(m),
+    quality: 'ok',
+    note: '',
   }))
   const t = data.totals || {}
   return (
@@ -557,13 +493,11 @@ function Yearly({ data }) {
         <Tile label="Year Generation" value={num(t.total_mwh)} unit="MWh" />
         <Tile label="Months With Data" value={(data.months || []).length} />
         <Tile label="Days Archived" value={`${t.days_with_data ?? 0} / ${t.days_in_range ?? 0}`} />
-        <Tile label="Days Marked" value={t.days_suspect ?? 0}
-          tone={t.days_suspect ? 'text-amber-400' : 'text-emerald-400'} />
       </div>
       <Matrix
         title={`Inverter Yearly Generation — ${data.year}`}
         firstLabel="MONTH" rows={rows} invs={invs} totals={t}
-        footer={`${t.days_with_data ?? 0} day(s) archived of ${t.days_in_range ?? 0} in the year, ${t.days_suspect ?? 0} marked.`}
+        footer={`${t.days_with_data ?? 0} day(s) archived of ${t.days_in_range ?? 0} in the year.`}
       />
     </>
   )

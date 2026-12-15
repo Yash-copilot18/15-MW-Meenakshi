@@ -365,16 +365,26 @@ def _check_books(books):
             check(f"{label}: no {gone} row", gone in text, False)
         check(f"{label}: no autofilter", ws.auto_filter.ref, None)
 
-        # Every marked figure carries the marker, and the marker is explained.
+        # The plant reads these sheets without flags on them: no figure wears a
+        # marker, and nothing explains one. The quality is still worked out and
+        # still travels in the API - it is simply not printed here.
         marked = [c.value for r in ws.iter_rows() for c in r
                   if isinstance(c.value, str)
                   and c.value.strip().endswith(generation_excel.SUSPECT_MARK.strip())
                   and re.match(r"^[\d,]+\.\d{3}", c.value.strip())]
-        if marked:
-            check(f"{label}: the marker is explained in a footnote",
-                  any("figure(s) marked" in str(c.value)
-                      for r in ws.iter_rows() for c in r
-                      if isinstance(c.value, str)), True)
+        check(f"{label}: no figure carries a marker", marked, [])
+        check(f"{label}: and nothing explains one",
+              [str(c.value) for r in ws.iter_rows() for c in r
+               if isinstance(c.value, str)
+               and ("figure(s) marked" in c.value or "incomplete" in c.value.lower()
+                    or "marked." in c.value)], [])
+
+        # A figure must stay a number, so the sheet still adds up in Excel.
+        body_rows = [r for r in ws.iter_rows(min_row=last + 1) if r[0].value]
+        texty = [c.value for r in body_rows for c in r[1:]
+                 if isinstance(c.value, str) and c.value not in ("\u2014", "")
+                 and re.match(r"^[\d,]+\.\d", c.value.strip() or "x")]
+        check(f"{label}: figures are numbers, not text", texty, [])
 
 
 if __name__ == "__main__":
