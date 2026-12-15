@@ -89,6 +89,28 @@ MAX_MW = 6.0
 # stopped. The hours are counted and reported rather than interpolated across.
 MAX_GAP_S = 3600.0
 
+# Only missing DAYLIGHT hours are worth reporting. The plant records its own
+# start and stop in PLANT_START_TIME / PLANT_STOP_TIME - 06:05 to 17:57 on
+# 2026-11-19, and much the same on every other day - so the archive being quiet
+# at two in the morning costs the day's figure nothing, and saying so on every
+# row buries the gaps that do matter. The window below is that span widened for
+# seasonal margin.
+GEN_FROM_H, GEN_TO_H = 5.5, 18.5
+
+
+def _daylight_seconds(start: datetime, end: datetime) -> float:
+    """How much of [start, end] falls inside the plant's generating hours."""
+    missing = 0.0
+    day = start.date()
+    while day <= end.date():
+        base = datetime(day.year, day.month, day.day)
+        lo = max(start, base + timedelta(hours=GEN_FROM_H))
+        hi = min(end, base + timedelta(hours=GEN_TO_H))
+        if hi > lo:
+            missing += (hi - lo).total_seconds()
+        day += timedelta(days=1)
+    return missing
+
 # How far the inverter sum may sit from the meter before the day is called into
 # question. The real spread on a healthy day is 0.8-1.5%; 10% is wide enough
 # that ordinary loss never trips it.
@@ -97,21 +119,35 @@ METER_TOLERANCE = 0.10
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
 
-# Quality flags, worst last - `_worst` relies on this order.
-OK           = "ok"
-RESET        = "reset"           # counter resets were stepped over
-TAG_MIRRORED = "tag_mirrored"    # TODAY carried the lifetime counter
-GAP          = "gap"             # the archive stopped for a while
-NO_DATA      = "no_data"         # nothing at all for this inverter that day
+# A flag says the FIGURE is doubtful. It does not report what the method had to
+# step over on the way.
+#
+# Counter resets and the mirrored TODAY tag are faults in the archive, and they
+# are counted below as `resets` and `mirrored` for anyone who wants them - but
+# the figure comes from integrating TOTAL, which is unaffected by either, and on
+# those days it still lands within transformer loss of the meter. Marking a
+# correct number as suspect teaches the reader to ignore the marks, and then the
+# days that really are short get ignored with them.
+#
+# What makes a figure doubtful is missing daylight, or an independent instrument
+# disagreeing with it.
+OK      = "ok"
+CHECK   = "check"      # the plant's own export meter does not agree
+PARTIAL = "partial"    # generating hours are missing from the archive
+NO_DATA = "no_data"    # nothing archived for this inverter that day
 
-_SEVERITY = {OK: 0, RESET: 1, TAG_MIRRORED: 2, GAP: 3, NO_DATA: 4}
+# Kept for callers that still name them; no longer set as a quality.
+RESET        = "reset"
+TAG_MIRRORED = "tag_mirrored"
+GAP          = PARTIAL
+
+_SEVERITY = {OK: 0, CHECK: 1, PARTIAL: 2, NO_DATA: 3}
 
 REASON = {
-    OK:           "",
-    RESET:        "counter reset mid-day; the reset step was excluded",
-    TAG_MIRRORED: "the TODAY tag carried the lifetime counter for part of the day",
-    GAP:          "the archive has a gap on this day",
-    NO_DATA:      "no readings archived for this inverter on this day",
+    OK:      "",
+    CHECK:   "the plant export meter does not agree with this figure",
+    PARTIAL: "generating hours are missing from the archive on this day",
+    NO_DATA: "no readings archived for this inverter on this day",
 }
 
 
@@ -128,6 +164,7 @@ class InverterDay:
     quality: str = OK
     gap_hours: float = 0.0
     resets: int = 0
+    mirrored: int = 0
 
     @property
     def suspect(self) -> bool:
@@ -135,8 +172,9 @@ class InverterDay:
 
     @property
     def reason(self) -> str:
-        if self.quality == GAP and self.gap_hours:
-            return f"the archive has a {self.gap_hours:.1f} h gap on this day"
+        if self.quality == PARTIAL and self.gap_hours:
+            return (f"{self.gap_hours:.1f} h of generating time is missing from "
+                    f"the archive, so this figure is short")
         return REASON.get(self.quality, "")
 
     def as_dict(self) -> dict:
@@ -149,6 +187,7 @@ class InverterDay:
             "reason":   self.reason,
             "gap_hours": round(self.gap_hours, 2) or 0.0,
             "resets":   self.resets,
+            "mirrored": self.mirrored,
         }
 
 
@@ -158,6 +197,7 @@ class DayRow:
     day: date
     inverters: Dict[str, InverterDay] = field(default_factory=dict)
     meter_mwh: Optional[float] = None
+    insolation: Optional[float] = None      # kWh/m2, the day's GHI
 
     @property
     def total_mwh(self) -> Optional[float]:
@@ -166,7 +206,17 @@ class DayRow:
 
     @property
     def quality(self) -> str:
-        return _worst([i.quality for i in self.inverters.values()])
+        """The day's standing: complete, short, unchecked-out, or absent.
+
+        The export meter is an instrument that had no part in producing the
+        inverter figure, so when the two disagree by more than transformer loss
+        can explain, the day is worth a second look even though nothing in the
+        archive looked wrong on the way through.
+        """
+        own = _worst([i.quality for i in self.inverters.values()])
+        if own == OK and self.meter_agrees is False:
+            return CHECK
+        return own
 
     @property
     def archived(self) -> bool:
@@ -198,6 +248,7 @@ class DayRow:
             "meter_mwh": None if self.meter_mwh is None else round(self.meter_mwh, 3),
             "meter_ratio": None if self.meter_ratio is None else round(self.meter_ratio, 4),
             "meter_agrees": self.meter_agrees,
+            "insolation": None if self.insolation is None else round(self.insolation, 2),
             "quality":   self.quality,
             "suspect":   self.quality != OK,
             "inverters": [self.inverters[i].as_dict() for i in site.INVERTERS
@@ -290,7 +341,9 @@ def daily_generation(db: Session, from_day, to_day) -> List[DayRow]:
             if elapsed <= 0:
                 continue
             if elapsed > MAX_GAP_S:
-                gaps[day][inv] += elapsed / 3600.0
+                dark = _daylight_seconds(was_t, stamp)
+                if dark > MAX_GAP_S:
+                    gaps[day][inv] += dark / 3600.0
                 continue
             rise = float(total) - was_v
             if rise <= 0:
@@ -308,36 +361,35 @@ def daily_generation(db: Session, from_day, to_day) -> List[DayRow]:
         opens = datetime(day.year, day.month, day.day)
         closes = min(opens + timedelta(days=1), now)
         for inv, (first, last) in per_inv.items():
-            missing = max((first - opens).total_seconds(), 0.0)
-            missing += max((closes - last).total_seconds(), 0.0)
+            missing = _daylight_seconds(opens, first) if first > opens else 0.0
+            if closes > last:
+                missing += _daylight_seconds(last, closes)
             if missing > MAX_GAP_S:
                 gaps[day][inv] += missing / 3600.0
 
     meters = _meter_by_day(db, start, end)
+    sun = _insolation_by_day(db, start, end)
 
     out: List[DayRow] = []
     day = start
     while day <= end:
-        entry = DayRow(day=day, meter_mwh=meters.get(day))
+        entry = DayRow(day=day, meter_mwh=meters.get(day),
+                       insolation=sun.get(day))
         for inv in site.INVERTERS:
             if not seen[day].get(inv):
                 entry.inverters[inv] = InverterDay(
                     inverter=inv, label=_label(inv), mwh=None, quality=NO_DATA)
                 continue
-            flags = [OK]
-            if resets[day].get(inv):
-                flags.append(RESET)
-            if mirror[day].get(inv):
-                flags.append(TAG_MIRRORED)
-            if gaps[day].get(inv):
-                flags.append(GAP)
+            # Resets and the mirrored tag are recorded, not flagged: the figure
+            # is integrated from TOTAL and survives both.
             entry.inverters[inv] = InverterDay(
                 inverter=inv,
                 label=_label(inv),
                 mwh=energy[day].get(inv, 0.0),
-                quality=_worst(flags),
+                quality=PARTIAL if gaps[day].get(inv) else OK,
                 gap_hours=gaps[day].get(inv, 0.0),
                 resets=resets[day].get(inv, 0),
+                mirrored=mirror[day].get(inv, 0),
             )
         out.append(entry)
         day += timedelta(days=1)
@@ -373,6 +425,27 @@ def _meter_by_day(db: Session, start: date, end: date) -> Dict[date, float]:
         # generation figures still stand, so this degrades rather than fails.
         logger.warning("Plant meter unavailable; reporting without the cross-check.",
                        exc_info=True)
+        return {}
+
+
+def _insolation_by_day(db: Session, start: date, end: date) -> Dict[date, float]:
+    """The day's GHI in kWh/m2, from the weather station's daily counter.
+
+    A generation figure on its own says nothing about whether the day was good
+    or the plant was. 1.55 kWh/m2 against 28.7 MWh reads very differently from
+    5.54 against 101.5, and both of those are real days here.
+    """
+    try:
+        rows = db.execute(text(
+            f"SELECT CONVERT(date, [LocalCol]) AS d, "
+            f"       MAX([CUMMULATIVE_GHI_IRRADITION]) AS ghi "
+            f"FROM [dbo].[{site.DGR_TABLE}] WITH (NOLOCK) "
+            f"WHERE [LocalCol] >= :start AND [LocalCol] < :stop "
+            f"GROUP BY CONVERT(date, [LocalCol])"
+        ), {"start": start, "stop": end + timedelta(days=1)})
+        return {r[0]: float(r[1]) for r in rows if r[1] is not None}
+    except Exception:                                   # noqa: BLE001
+        logger.warning("Irradiation unavailable; reporting without it.", exc_info=True)
         return {}
 
 

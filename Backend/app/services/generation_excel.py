@@ -93,9 +93,8 @@ def _footnote(ws, row: int, fmt: Dict, suspects: int, span: int) -> int:
     if suspects:
         ws.merge_range(
             row, 0, row, span - 1,
-            f"{SUSPECT_MARK.strip()} {suspects} figure(s) marked: the archive is "
-            f"incomplete or a source tag misreported for part of the period. "
-            f"The reason is given in the Data Quality column.",
+            f"{SUSPECT_MARK.strip()} {suspects} figure(s) marked: generating "
+            f"hours are missing from the archive, so those figures are short.",
             fmt["foot"])
         ws.set_row(row, 16)
         row += 1
@@ -135,14 +134,13 @@ def daily_workbook(body: dict) -> Tuple[str, bytes]:
     ws = wb.add_worksheet("Daily Generation")
     fmt = report_excel.make_formats(wb)
     marked = _marked_formats(wb)
-    px = _widths(ws, [_SNO_PX, _NAME_PX, _VALUE_PX, _NOTE_PX])
+    px = _widths(ws, [_SNO_PX, _NAME_PX, _VALUE_PX])
 
     day = report_excel.as_datetime(body["date"])
     row = _header(wb, ws, fmt, px,
                   title="INVERTER DAILY GENERATION", from_dt=day, to_dt=day)
 
-    _table_header(ws, row, ["S.NO", "INVERTER", f"DAILY GENERATION ({UNIT})",
-                            "DATA QUALITY"], fmt)
+    _table_header(ws, row, ["S.NO", "INVERTER", f"DAILY GENERATION ({UNIT})"], fmt)
     row += 1
 
     suspects = 0
@@ -151,15 +149,13 @@ def daily_workbook(body: dict) -> Tuple[str, bytes]:
         ws.write_number(row, 0, i + 1, fmt["int_even" if even else "int_odd"])
         ws.write(row, 1, inv["label"], fmt["txt_even" if even else "txt_odd"])
         _value(ws, row, 2, inv["mwh"], inv["suspect"], fmt, even, marked)
-        ws.write(row, 3, inv["reason"] or "—",
-                 fmt["txt_even" if even else "txt_odd"])
         suspects += bool(inv["suspect"])
         row += 1
 
-    _total_row(ws, row, fmt, "TOTAL", body["total_mwh"], span=4, label_col=1)
+    _total_row(ws, row, fmt, "TOTAL", body["total_mwh"], span=3, label_col=1)
     row += 1
-    row = _meter_line(ws, row, fmt, body, span=4)
-    _footnote(ws, row, fmt, suspects, span=4)
+    row = _meter_line(ws, row, fmt, body, span=3)
+    _footnote(ws, row, fmt, suspects, span=3)
 
     wb.close()
     stamp = (day or datetime.now()).strftime("%Y-%m-%d")
@@ -206,7 +202,7 @@ def monthly_workbook(body: dict) -> Tuple[str, bytes]:
             "total": d["total_mwh"],
             "note": _day_note(d),
         }
-        for d in body["days"]
+        for d in body["days"] if d["total_mwh"] is not None
     ]
     first = report_excel.as_datetime(body["days"][0]["date"]) if body["days"] else None
     last = report_excel.as_datetime(body["days"][-1]["date"]) if body["days"] else None
@@ -226,8 +222,7 @@ def yearly_workbook(body: dict) -> Tuple[str, bytes]:
     rows = [
         {
             "label": f"{m['month_name']} {body['year']}",
-            "per_inv": {inv: (m["inverters"].get(inv),
-                              m["quality"] != generation.OK)
+            "per_inv": {inv: (m["inverters"].get(inv), _month_doubtful(m))
                         for inv in site.INVERTERS},
             "total": m["total_mwh"],
             "note": _month_note(m),
@@ -254,11 +249,26 @@ def _day_note(day: dict) -> str:
     return "; ".join(sorted(reasons)) or "—"
 
 
+# A month is only doubtful when enough of it is missing to move the total.
+# November 2026 has 4 short days out of 30 and is within a percent of the
+# meter; marking it would say "do not trust 2,370 MWh", which is not true.
+# October has 8 short days out of 9, and that total really is a fragment.
+INCOMPLETE_SHARE = 0.25
+
+
+def _month_doubtful(month: dict) -> bool:
+    archived = month.get("days_with_data") or 0
+    if not archived:
+        return True
+    return (month.get("days_suspect") or 0) / archived > INCOMPLETE_SHARE
+
+
 def _month_note(month: dict) -> str:
     if not month["days_suspect"]:
         return "—"
-    return (f"{month['days_suspect']} of {month['days_with_data']} archived "
-            f"day(s) marked")
+    short = (f"{month['days_suspect']} of {month['days_with_data']} archived "
+             f"day(s) incomplete")
+    return short if _month_doubtful(month) else f"{short}; total still sound"
 
 
 def _matrix_workbook(body: dict, rows: List[dict], *, sheet: str, title: str,

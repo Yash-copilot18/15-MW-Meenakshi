@@ -61,9 +61,9 @@ function QualityPill({ quality, reason }) {
     )
   }
   const word = quality === 'no_data' ? 'Not archived'
-    : quality === 'gap' ? 'Archive gap'
-      : quality === 'tag_mirrored' ? 'Tag fault'
-        : 'Counter reset'
+    : quality === 'partial' ? 'Incomplete'
+      : quality === 'check' ? 'Check meter'
+        : 'Marked'
   return (
     <span className="inline-flex items-center gap-1 text-[11px] text-amber-400" title={reason}>
       <MdWarningAmber className="text-[13px]" /> {word}
@@ -231,8 +231,8 @@ export default function DGRReports() {
 
 function Daily({ data }) {
   const rows = (data.inverters || []).map((inv, i) => ({ ...inv, sno: i + 1 }))
-  const marked = rows.filter(r => r.suspect).length
   const ratio = data.meter_ratio
+  const short = data.quality !== 'ok'
 
   return (
     <>
@@ -245,11 +245,7 @@ function Daily({ data }) {
           value={ratio ? ratio.toFixed(3) : '—'}
           tone={ratio ? (data.meter_agrees ? 'text-emerald-400' : 'text-amber-400') : ''}
         />
-        <Tile
-          label="Data Quality"
-          value={data.quality === 'ok' ? 'Complete' : `${marked} marked`}
-          tone={data.quality === 'ok' ? 'text-emerald-400' : 'text-amber-400'}
-        />
+        <Tile label="Insolation" value={num(data.insolation, 2)} unit="kWh/m²" />
       </div>
 
       <div className="card mb-3">
@@ -259,20 +255,11 @@ function Daily({ data }) {
         <DataTable
           fixed
           columns={[
-            { key: 'sno', label: 'S.NO', align: 'center', width: '8%' },
-            { key: 'label', label: 'INVERTER', align: 'left', width: '22%' },
+            { key: 'sno', label: 'S.NO', align: 'center', width: '12%' },
+            { key: 'label', label: 'INVERTER', align: 'center', width: '44%' },
             {
-              key: 'mwh', label: 'DAILY GENERATION (MWh)', align: 'right', width: '25%',
+              key: 'mwh', label: 'DAILY GENERATION (MWh)', align: 'right', width: '44%',
               render: (_v, r) => <Figure mwh={r.mwh} suspect={r.suspect} reason={r.reason} />,
-            },
-            {
-              key: 'quality', label: 'DATA QUALITY', align: 'left', width: '45%',
-              render: (_v, r) => (
-                <span className="text-[11px]">
-                  <QualityPill quality={r.quality} reason={r.reason} />
-                  {r.reason && <span className="text-ge-text3"> — {r.reason}</span>}
-                </span>
-              ),
             },
           ]}
           rows={rows}
@@ -286,11 +273,29 @@ function Daily({ data }) {
             {num(data.total_mwh)} MWh
           </span>
         </div>
+        {short && (
+          <div className="text-[11px] text-amber-400 pt-2 flex items-start gap-1.5">
+            <MdWarningAmber className="text-[13px] mt-[1px] shrink-0" />
+            <span>{dayNote(data)}</span>
+          </div>
+        )}
       </div>
 
       <MeterNote data={data} />
     </>
   )
+}
+
+/** One line on why a day is not whole — shown only when it is not. */
+function dayNote(data) {
+  const worst = (data.inverters || []).find(i => i.reason)
+  if (data.quality === 'check') {
+    return 'The plant export meter does not agree with this figure by more than '
+      + 'transformer loss explains. The day is worth a second look.'
+  }
+  return worst?.reason
+    ? `This day is incomplete — ${worst.reason}.`
+    : 'This day is incomplete.'
 }
 
 function MeterNote({ data }) {
@@ -339,8 +344,10 @@ function Matrix({ title, firstLabel, rows, invs, totals, footer }) {
             render: v => <strong>{num(v)}</strong>,
           },
           {
-            key: 'quality', label: 'DATA QUALITY', align: 'left',
-            render: (_v, r) => <QualityPill quality={r.quality} reason={r.note} />,
+            key: 'quality', label: '', align: 'left',
+            render: (_v, r) => (r.quality === 'ok'
+              ? <span className="text-ge-text3">—</span>
+              : <QualityPill quality={r.quality} reason={r.note} />),
           },
         ]}
         rows={rows}
@@ -361,7 +368,9 @@ function Matrix({ title, firstLabel, rows, invs, totals, footer }) {
 
 function Monthly({ data }) {
   const invs = data.inverters || []
-  const rows = (data.days || []).map(d => ({
+  // Only days the archive reached. A month part-way through was printing a row
+  // of dashes for every day still to come, which buries the days that have data.
+  const rows = (data.days || []).filter(d => d.total_mwh !== null).map(d => ({
     label: d.date_display || d.date,
     cells: Object.fromEntries((d.inverters || []).map(i => [i.inverter, i])),
     total: d.total_mwh,
@@ -388,22 +397,30 @@ function Monthly({ data }) {
   )
 }
 
+// A month is only doubtful when enough of it is missing to move the total.
+// November 2026 is 4 short days out of 30 and lands within a percent of the
+// meter; marking it would say "do not trust 2,370 MWh", which is not true.
+const INCOMPLETE_SHARE = 0.25
+const monthDoubtful = m =>
+  !m.days_with_data || (m.days_suspect || 0) / m.days_with_data > INCOMPLETE_SHARE
+const monthNote = m => {
+  if (!m.days_suspect) return ''
+  const s = `${m.days_suspect} of ${m.days_with_data} archived day(s) incomplete`
+  return monthDoubtful(m) ? s : `${s}; total still sound`
+}
+
 function Yearly({ data }) {
   const invs = data.inverters || []
   const rows = (data.months || []).map(m => ({
     label: `${m.month_name} ${data.year}`,
     cells: Object.fromEntries(invs.map(i => [i.id, {
       mwh: m.inverters?.[i.id],
-      suspect: m.quality !== 'ok',
-      reason: m.days_suspect
-        ? `${m.days_suspect} of ${m.days_with_data} archived day(s) marked`
-        : '',
+      suspect: monthDoubtful(m),
+      reason: monthNote(m),
     }])),
     total: m.total_mwh,
-    quality: m.quality,
-    note: m.days_suspect
-      ? `${m.days_suspect} of ${m.days_with_data} archived day(s) marked`
-      : '',
+    quality: monthDoubtful(m) ? m.quality : 'ok',
+    note: monthNote(m),
   }))
   const t = data.totals || {}
   return (
