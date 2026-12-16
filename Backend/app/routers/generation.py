@@ -113,7 +113,7 @@ def sheet_daily(date_: str = Query(None, alias="date"),
         raise HTTPException(400, "Unreadable date.")
     day = when.date()
     return dgr_sheet.sheet(dgr_sheet.day_rows(db, day, day),
-                           "Daily Generation Report", day, day)
+                           "Daily Generation Report", day, day, db)
 
 
 @router.get("/sheet/monthly", summary="DGR parameter sheet - a row for each day")
@@ -124,7 +124,7 @@ def sheet_monthly(month: int = Query(..., ge=1, le=12),
     last = monthrange(year, month)[1]
     return dgr_sheet.sheet(rows, f"Monthly Generation Report - "
                                  f"{generation.MONTHS[month - 1]} {year}",
-                           date(year, month, 1), date(year, month, last))
+                           date(year, month, 1), date(year, month, last), db)
 
 
 @router.get("/sheet/yearly", summary="DGR parameter sheet - twelve rows")
@@ -132,7 +132,7 @@ def sheet_yearly(year: int = Query(..., ge=2000, le=2100),
                  db: Session = Depends(get_db)):
     return dgr_sheet.sheet(dgr_sheet.year_rows(db, year),
                            f"Yearly Generation Report - {year}",
-                           date(year, 1, 1), date(year, 12, 31))
+                           date(year, 1, 1), date(year, 12, 31), db)
 
 
 @router.get("/sheet/daily/excel", summary="Parameter sheet for a day as a workbook")

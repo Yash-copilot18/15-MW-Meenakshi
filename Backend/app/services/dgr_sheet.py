@@ -49,7 +49,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app import site
-from app.services import generation, report_excel
+from app.services import freshness, generation, report_excel
 
 logger = logging.getLogger(__name__)
 
@@ -331,8 +331,104 @@ def _num(v) -> Optional[float]:
         return None
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Only re-read the days that changed
+# ─────────────────────────────────────────────────────────────────────────────
+# Building a day costs a pass over its samples across all 72 columns: about
+# 1.5 s for the 40 days this archive holds, so roughly 19 s for a live year.
+# The page polls, and re-reading a January that has not moved since January in
+# order to show today is most of that cost for none of the benefit.
+#
+# A day that is over does not change, so each one is kept and re-used. What
+# makes that safe is checking rather than assuming: one grouped query returns
+# the row count and newest stamp per day - 0.03 s against 0.13 s for even a
+# four-column pull of the same range - and a day whose fingerprint has moved is
+# rebuilt. Today's fingerprint moves every minute, so today rebuilds every
+# minute without being special-cased.
+#
+# The one thing this would miss is a historian rewriting a row in place without
+# adding one. These append; if that ever changes, drop the cache rather than
+# trusting it.
+_DAY_CACHE: Dict[date, tuple] = {}
+_CACHE_LIMIT = 1200                      # a few years of days, bounded
+
+
+def _census(db: Session, start: date, end: date) -> Dict[date, tuple]:
+    """(rows, newest stamp) per day - what tells us which days moved."""
+    rows = db.execute(text(
+        f"SELECT CONVERT(date, [LocalCol]) AS d, COUNT(*) AS n, "
+        f"       MAX([LocalCol]) AS newest "
+        f"FROM [dbo].[{site.DGR_TABLE}] WITH (NOLOCK) "
+        f"WHERE [LocalCol] >= :start AND [LocalCol] < :stop "
+        f"GROUP BY CONVERT(date, [LocalCol])"
+    ), {"start": start, "stop": end + timedelta(days=1)})
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
+def forget_cached_days() -> int:
+    """Drop every kept day. Returns how many went."""
+    n = len(_DAY_CACHE)
+    _DAY_CACHE.clear()
+    return n
+
+
 def day_rows(db: Session, from_day, to_day) -> List[SheetRow]:
-    """The sheet, one row per day, oldest first."""
+    """The sheet, one row per day, oldest first.
+
+    Days that have not moved since they were last built are re-used; see the
+    note above the cache for why that is checked rather than assumed.
+    """
+    start = generation._coerce_day(from_day)
+    end   = generation._coerce_day(to_day)
+    if start > end:
+        start, end = end, start
+
+    stamps = _census(db, start, end)
+    wanted = []
+    day = start
+    while day <= end:
+        wanted.append(day)
+        day += timedelta(days=1)
+
+    stale = [d for d in wanted
+             if stamps.get(d) and _DAY_CACHE.get(d, (None,))[0] != stamps[d]]
+    if stale:
+        for row, built in zip(_build_days(db, min(stale), max(stale)),
+                              _span(min(stale), max(stale))):
+            if stamps.get(built):
+                _DAY_CACHE[built] = (stamps[built], row)
+        if len(_DAY_CACHE) > _CACHE_LIMIT:               # oldest days go first
+            for old_day in sorted(_DAY_CACHE)[:len(_DAY_CACHE) - _CACHE_LIMIT]:
+                _DAY_CACHE.pop(old_day, None)
+
+    out: List[SheetRow] = []
+    for d in wanted:
+        kept = _DAY_CACHE.get(d)
+        if kept and stamps.get(d) == kept[0]:
+            out.append(kept[1])
+        else:
+            # Nothing archived for this day: an empty row, every column a dash.
+            blank = SheetRow(label=d.strftime(report_excel.DATE_FORMAT),
+                             archived=False, quality=generation.NO_DATA)
+            for col in COLUMNS:
+                if col.rule == TEXT:
+                    blank.texts[col.name] = None
+                else:
+                    blank.values[col.name] = None
+            out.append(blank)
+    return out
+
+
+def _span(start: date, end: date) -> List[date]:
+    out, day = [], start
+    while day <= end:
+        out.append(day)
+        day += timedelta(days=1)
+    return out
+
+
+def _build_days(db: Session, from_day, to_day) -> List[SheetRow]:
+    """Read the archive and build a row for every day in the range."""
     start = generation._coerce_day(from_day)
     end   = generation._coerce_day(to_day)
     if start > end:
@@ -470,9 +566,12 @@ def _dates(year: int) -> List[date]:
 
 
 def sheet(rows: Sequence[SheetRow], title: str, from_dt: date,
-          to_dt: date) -> dict:
+          to_dt: date, db: Optional[Session] = None) -> dict:
     """What the endpoints and the workbook builder both read."""
     return {
+        # Carried so a page left open on a plant whose feed has stopped says
+        # so, rather than redrawing the last good day indefinitely.
+        "freshness": freshness.report(db) if db is not None else None,
         "title":   title,
         "from":    from_dt.strftime(report_excel.DATE_FORMAT),
         "to":      to_dt.strftime(report_excel.DATE_FORMAT),

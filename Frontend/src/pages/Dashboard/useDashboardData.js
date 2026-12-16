@@ -64,7 +64,11 @@ export function useDashboardData() {
       data: temps.data, loading: temps.loading, error: temps.error,
       lastUpdated: temps.lastUpdated, refetch: temps.refetch,
     },
+    // When the BROWSER last fetched. Useful for nothing on its own: it reads
+    // "2 seconds ago" against a feed that stopped a fortnight back.
     lastUpdated: kpi.lastUpdated,
+    // When the PLANT last wrote. This is the one that can say the feed died.
+    freshness: kpi.data?.freshness ?? null,
     refreshing,
     refetchAll,
   }

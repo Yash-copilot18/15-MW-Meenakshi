@@ -86,15 +86,21 @@ export default function Dashboard() {
   // The live-status badge and "Updated HH:MM:SS" stamp are intentionally not
   // rendered. Polling is unchanged — useDashboardData still refreshes KPIs and
   // charts on their intervals; only the status indicators are hidden.
+  //
+  // `PlantClock` below is not one of those. It says nothing at all while the
+  // plant is reporting, so a healthy dashboard looks exactly as it did. It
+  // appears only when the historian has stopped writing — at which point every
+  // tile on this page is showing the last good reading as though it were
+  // current, and the operator has no other way to tell.
   const {
-    kpis, kpiState, power, daily, irradiance, invTemps,
+    kpis, kpiState, power, daily, irradiance, invTemps, freshness,
   } = useDashboardData()
 
   return (
     <div>
-      <PageHeader
-        title="Operations Dashboard"
-      />
+      <PageHeader title="Operations Dashboard">
+        <PlantClock state={freshness} />
+      </PageHeader>
 
       {/* KPIs — single responsive grid, all values live from backend */}
       <KpiGrid kpis={kpis} loading={kpiState.loading} />
@@ -141,4 +147,36 @@ export default function Dashboard() {
       )}
     </div>
   )
+}
+
+/* ── Shown only when the plant has stopped reporting ─────────────────────── */
+// Silent while data is arriving. The KPI tiles cannot distinguish a plant
+// sitting at zero from a feed that died, and neither can a stamp saying when
+// the browser last asked; this reads the newest row the historian wrote.
+
+function PlantClock({ state }) {
+  if (!state || state.live) return null
+
+  const stamp = state.as_of_display
+  const ago = plainAge(state.age_seconds)
+  return (
+    <div className="flex items-center gap-2 px-3 py-1.5 rounded-md
+                    border border-amber-400/40 bg-amber-400/10">
+      <span className="inline-block w-2 h-2 rounded-full bg-amber-400" />
+      <span className="text-[11px] text-amber-300">
+        {stamp
+          ? <>No new plant data for {ago}. Readings below are from {stamp}.</>
+          : <>No plant data archived.</>}
+      </span>
+    </div>
+  )
+}
+
+function plainAge(seconds) {
+  if (seconds === null || seconds === undefined) return 'some time'
+  const m = Math.floor(seconds / 60)
+  if (m < 60) return `${m} minutes`
+  const h = Math.floor(m / 60)
+  if (h < 48) return `${h} hours`
+  return `${Math.floor(h / 24)} days`
 }

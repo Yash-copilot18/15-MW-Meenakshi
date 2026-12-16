@@ -37,6 +37,7 @@ import re
 
 from app.database.session import get_db
 from app import site
+from app.services import freshness
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -165,6 +166,10 @@ def get_kpis(db: Session = Depends(get_db)):
         energy_change, energy_up = _pct_change(today_mwh, yday_mwh)
 
         return {
+            # When the PLANT last wrote - not when the browser last asked. The
+            # page polls every eight seconds and would otherwise redraw a dead
+            # feed's last reading as a live one.
+            "freshness": freshness.report(db, PLANT_METER),
             "today_energy":      {"value": today_mwh,  "unit": "MWh", "label": "Today's Energy",    "change": energy_change, "up": energy_up},
             "current_power":     {"value": current_mw, "unit": "MW",  "label": "Current Power",     "change": power_change,  "up": power_up},
             "performance_ratio": {"value": round(pr, 1), "unit": "%", "label": "Performance Ratio", "change": None, "up": True},
@@ -191,7 +196,9 @@ def _fallback_kpis():
     """Labels kept, values null so the UI renders em-dashes.
 
     Never a fabricated number: an empty tile says 'no reading', which is the
-    truth when the query failed.
+    truth when the query failed. The freshness block says the feed is not live
+    for the same reason - a query that failed is not evidence that the plant
+    is reporting.
     """
     keys = [
         ("today_energy", "MWh", "Today's Energy"), ("current_power", "MW", "Current Power"),
@@ -203,8 +210,11 @@ def _fallback_kpis():
         ("module_temp", "C", "Module Temp"), ("wind_speed", "m/s", "Wind Speed"),
         ("air_temp", "C", "Air Temperature"), ("humidity", "%", "Humidity"),
     ]
-    return {k: {"value": None, "unit": u, "label": l, "change": None, "up": True}
-            for k, u, l in keys}
+    out = {k: {"value": None, "unit": u, "label": l, "change": None, "up": True}
+           for k, u, l in keys}
+    out["freshness"] = {"as_of": None, "as_of_display": None,
+                        "age_seconds": None, "live": False}
+    return out
 
 
 # ── Power trend ───────────────────────────────────────────────────────────────

@@ -23,6 +23,7 @@
 import React from 'react'
 import { MdFileDownload } from 'react-icons/md'
 import { PageHeader, FormRow, FormGroup, Spinner } from '../../components/Common'
+import { useFetch } from '../../hooks/useFetch'
 // Note: `api` unwraps responses (api.js:18 - `res => res.data`), so every call
 // below resolves to the report body itself, not to an axios response.
 import {
@@ -36,6 +37,11 @@ const VIEWS = [
   { key: 'monthly', label: 'Monthly' },
   { key: 'yearly',  label: 'Yearly' },
 ]
+
+// The historian writes a row a minute, so the daily sheet is worth re-reading
+// about that often. A month or a year moves by one row in the same time, so
+// they are read less and still never more than five minutes behind.
+const REFRESH = { DAILY: 60_000, PERIOD: 300_000 }
 
 function Message({ busy, error, empty }) {
   if (busy) return <div className="flex items-center gap-2 py-8 justify-center text-ge-text3"><Spinner /> Reading the archive…</div>
@@ -53,60 +59,19 @@ export default function DGRReports() {
   const [year, setYear] = React.useState(null)
   const [month, setMonth] = React.useState(null)
 
-  const [sheet, setSheet] = React.useState(null)
-  const [busy, setBusy] = React.useState(false)
-  const [error, setError] = React.useState(null)
-  const req = React.useRef(0)
+  // '' means follow the newest archived day rather than pin one. The request
+  // then carries no date, the backend answers with whatever the plant has
+  // most recently written, and the sheet rolls over at midnight on its own -
+  // a screen left up in a control room does not need touching.
+  const following = view === 'daily' && !date
 
-  // The years and months the archive actually holds drive the pickers, so a
-  // period that was never recorded cannot be chosen and read as an empty plant.
-  React.useEffect(() => {
-    fetchGenerationYears()
-      .then(body => {
-        const ys = body?.years || []
-        setYears(ys)
-        if (ys.length && year === null) setYear(ys[ys.length - 1])
-      })
-      .catch(() => setYears([]))
-  }, [])                                              // eslint-disable-line
-
-  React.useEffect(() => {
-    if (!year) return
-    fetchGenerationMonths(year)
-      .then(body => {
-        const ms = body?.months || []
-        setMonths(ms)
-        if (ms.length) setMonth(m => (ms.some(x => x.month === m) ? m : ms[ms.length - 1].month))
-      })
-      .catch(() => setMonths([]))
-  }, [year])
-
-  React.useEffect(() => {
-    const id = ++req.current
-    const call = view === 'daily' ? fetchDailySheet(date || undefined)
-      : view === 'monthly' ? (month && year ? fetchMonthlySheet(month, year) : null)
-        : (year ? fetchYearlySheet(year) : null)
-    if (!call) return
-    // Drop the previous period's payload before fetching: the three views carry
-    // different row shapes, and rendering the old one against the new view puts
-    // undefined through the table while the request is in flight.
-    setBusy(true); setError(null); setSheet(null)
-    call
-      .then(body => { if (id === req.current) { setSheet(body); setBusy(false) } })
-      .catch(e => {
-        if (id !== req.current) return
-        // The interceptor has already turned the backend's detail into the
-        // Error's message, so there is no response object left to dig into.
-        setError(e?.message || 'The sheet could not be read.')
-        setSheet(null); setBusy(false)
-      })
-  }, [view, date, month, year])
-
-  // On the first daily load the backend picks the newest archived day; adopt it
-  // so the date box shows what is actually on screen.
-  React.useEffect(() => {
-    if (view === 'daily' && !date && sheet?.from_iso) setDate(sheet.from_iso)
-  }, [view, sheet, date])
+  const { data: sheet, loading: busy, error, refreshing } = useFetch(
+    () => (view === 'daily' ? fetchDailySheet(date || undefined)
+      : view === 'monthly' ? (month && year ? fetchMonthlySheet(month, year) : Promise.resolve(null))
+        : (year ? fetchYearlySheet(year) : Promise.resolve(null))),
+    [view, date, month, year],
+    { refetchInterval: view === 'daily' ? REFRESH.DAILY : REFRESH.PERIOD },
+  )
 
   const excelUrl = view === 'daily' ? dailySheetExcelUrl(date || undefined)
     : view === 'monthly' ? monthlySheetExcelUrl(month, year)
@@ -142,7 +107,8 @@ export default function DGRReports() {
         <FormRow>
           {view === 'daily' && (
             <FormGroup label="Report Date">
-              <input type="date" className="form-control" value={date}
+              <input type="date" className="form-control"
+                value={date || sheet?.from_iso || ''}
                 onChange={e => setDate(e.target.value)} />
             </FormGroup>
           )}
@@ -162,6 +128,14 @@ export default function DGRReports() {
               </select>
             </FormGroup>
           )}
+          {view === 'daily' && !following && (
+            <FormGroup label=" ">
+              <button type="button" className="btn btn-outline"
+                onClick={() => setDate('')}>
+                Latest
+              </button>
+            </FormGroup>
+          )}
           <FormGroup label="Export">
             <a className="btn btn-outline" href={excelUrl}>
               <MdFileDownload className="text-base" /> Excel
@@ -171,7 +145,11 @@ export default function DGRReports() {
       </div>
 
       <div className="card">
-        <div className="card-title">Plant Parameter Sheet</div>
+        <div className="flex items-center justify-between">
+          <div className="card-title mb-0">Plant Parameter Sheet</div>
+          <Freshness state={sheet?.freshness} refreshing={refreshing}
+                     following={following} />
+        </div>
 
         {(busy || error) && <Message busy={busy} error={error} />}
 
@@ -252,4 +230,40 @@ function Cell({ row, col }) {
       })}
     </span>
   )
+}
+
+/* ── How old the plant's data is ─────────────────────────────────────────── */
+// Not how old the request is. The page re-reads every minute and would look
+// just as alive against a feed that stopped a fortnight ago, so what is shown
+// here is the stamp on the newest row the historian wrote.
+
+function Freshness({ state, refreshing, following }) {
+  if (!state) return null
+  const { live, as_of_display: stamp, age_seconds: age } = state
+
+  if (!stamp) {
+    return <span className="text-[11px] text-ge-text3">No data archived</span>
+  }
+  return (
+    <span className="text-[11px] flex items-center gap-1.5">
+      <span className={`inline-block w-1.5 h-1.5 rounded-full ${
+        live ? 'bg-emerald-400' : 'bg-ge-text3'
+      }`} />
+      <span className={live ? 'text-ge-text3' : 'text-ge-text2'}>
+        {live
+          ? `Live${following ? '' : ' feed'} — plant data to ${stamp}`
+          : `Feed stopped — last plant data ${stamp} (${since(age)} ago)`}
+      </span>
+      {refreshing && <Spinner className="w-3 h-3" />}
+    </span>
+  )
+}
+
+function since(seconds) {
+  if (seconds === null || seconds === undefined) return 'some time'
+  const m = Math.floor(seconds / 60)
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  if (h < 48) return `${h} h`
+  return `${Math.floor(h / 24)} days`
 }

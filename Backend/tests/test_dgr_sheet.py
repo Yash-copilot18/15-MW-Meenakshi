@@ -215,8 +215,85 @@ if db is not None:
                                if n.startswith("xl/drawings/drawing"))
             for logo in ("ace-renewtech-logo.png", "trinity-touch-logo.png"):
                 check(f"{kind}: {logo} is placed", logo in draw, True)
+    except Exception as exc:                                     # noqa: BLE001
+        FAIL += 1
+        _FAILED.append(f"live archive raised {exc!r}")
+        print(f"  FAIL  live archive raised {exc!r}")
+
+# ─────────────────────────────────────────────────────────────────────────────
+section("Re-reading only what changed")
+# ─────────────────────────────────────────────────────────────────────────────
+# The page polls, so a year must not cost a full pass over the archive every
+# minute. What matters is that the saving changes nothing: a cached answer has
+# to equal the one built from scratch, including when only part of the range
+# was warmed.
+if db is not None:
+    try:
+        def snapshot(rows):
+            return [(r.label, r.archived, r.quality,
+                     tuple(sorted(r.values.items())),
+                     tuple(sorted(r.texts.items()))) for r in rows]
+
+        for name, build in (
+                ("a single day", lambda: sheet.day_rows(db, "2026-11-30", "2026-11-30")),
+                ("a month",      lambda: sheet.month_rows(db, 11, 2026)),
+                ("a year",       lambda: sheet.year_rows(db, 2026)),
+                ("a range that outruns the archive",
+                 lambda: sheet.day_rows(db, "2026-10-20", "2026-12-05"))):
+            sheet.forget_cached_days()
+            cold = snapshot(build())
+            warm = snapshot(build())
+            check(f"{name}: a kept day reads the same as a rebuilt one", warm, cold)
+
+            sheet.forget_cached_days()
+            sheet.day_rows(db, "2026-11-01", "2026-11-05")      # warm part of it
+            check(f"{name}: and so does a half-warm range", snapshot(build()), cold)
+
+        # A day whose fingerprint moves must be rebuilt, not served from memory.
+        sheet.forget_cached_days()
+        sheet.day_rows(db, "2026-11-30", "2026-11-30")
+        day = date(2026, 11, 30)
+        check("a built day is kept", day in sheet._DAY_CACHE, True)
+        stamp, row = sheet._DAY_CACHE[day]
+        sheet._DAY_CACHE[day] = ((stamp[0] - 1, stamp[1]), row)   # pretend it moved
+        again = sheet.day_rows(db, "2026-11-30", "2026-11-30")[0]
+        check("a day that moved is read again, not served stale",
+              sheet._DAY_CACHE[day][0], stamp)
+        check("and the rebuilt figure is the real one",
+              round(again.values["ICR1_INVERTER1_TODAY_GENERATION"], 3), 28.880)
+
+        check("dropping the cache empties it",
+              (sheet.forget_cached_days() >= 0, len(sheet._DAY_CACHE)), (True, 0))
     finally:
-        db.close()
+        pass
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+section("How old the plant's data is")
+# ─────────────────────────────────────────────────────────────────────────────
+if db is not None:
+    from app.services import freshness                            # noqa: E402
+
+    newest = freshness.last_written(db)
+    check("the archive reports when it was last written", newest is not None, True)
+
+    state = freshness.report(db)
+    check("the block carries everything the page needs",
+          sorted(state), ["age_seconds", "as_of", "as_of_display", "live"])
+    check("the stamp is DD-MM-YYYY HH:MM:SS",
+          bool(re.fullmatch(r"\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}",
+                            state["as_of_display"])), True)
+    check("age is never negative", state["age_seconds"] >= 0, True)
+    # This archive stopped on 2026-12-01, so it must NOT claim to be live.
+    check("a feed that stopped is not reported as live", state["live"], False)
+    check("and the age says so in days",
+          state["age_seconds"] > freshness.STALE_AFTER_S, True)
+
+    empty = freshness.report(db, "NO_SUCH_TABLE_HERE")
+    check("an unreadable table is not reported as live", empty["live"], False)
+    check("and invents no stamp", empty["as_of"], None)
+
+    db.close()
 
 print("\n" + "-" * 13 + f"\n\n{PASS} passed, {FAIL} failed, {SKIP} skipped")
 if _FAILED:
