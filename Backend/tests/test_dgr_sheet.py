@@ -293,6 +293,43 @@ if db is not None:
     check("an unreadable table is not reported as live", empty["live"], False)
     check("and invents no stamp", empty["as_of"], None)
 
+# ─────────────────────────────────────────────────────────────────────────────
+section("A month and a year the caller did not give")
+# ─────────────────────────────────────────────────────────────────────────────
+# Both used to be required, so a page whose dropdowns had not loaded yet asked
+# for year=null, got a 422, and showed an empty sheet with no error on it. The
+# dropdowns are filled now; these make sure the endpoints no longer depend on
+# that, so the same mistake cannot empty the page a second time.
+if db is not None:
+    from app.services import generation                           # noqa: E402
+    from app.routers.generation import (_default_period,          # noqa: E402
+                                        sheet_monthly, sheet_yearly)
+
+    m, y = _default_period(db, None, None)
+    # This archive's newest day is 2026-12-01.
+    check("nothing given falls back to the newest archived period", (m, y), (12, 2026))
+    check("a month given is kept", _default_period(db, 7, None), (7, 2026))
+    check("a year given is kept", _default_period(db, None, 2025), (12, 2025))
+    check("both given are left alone", _default_period(db, 3, 2024), (3, 2024))
+
+    bare_m = sheet_monthly(None, None, db)
+    check("the monthly sheet answers with no parameters at all",
+          (bare_m["title"], len(bare_m["columns"])),
+          ("Monthly Generation Report - December 2026", 72))
+    check("and carries the one day December holds", len(bare_m["rows"]), 1)
+
+    bare_y = sheet_yearly(None, db)
+    check("the yearly sheet answers with no parameters at all",
+          (bare_y["title"], len(bare_y["rows"])),
+          ("Yearly Generation Report - 2026", 12))
+
+    # The dropdowns the page builds itself from.
+    years = generation.available_years(db)
+    check("the archive offers the years it holds", years, [2026])
+    check("and the months of one", generation.available_months(db, 2026), [10, 11, 12])
+    check("a year with nothing in it offers no months",
+          generation.available_months(db, 2019), [])
+
     db.close()
 
 print("\n" + "-" * 13 + f"\n\n{PASS} passed, {FAIL} failed, {SKIP} skipped")

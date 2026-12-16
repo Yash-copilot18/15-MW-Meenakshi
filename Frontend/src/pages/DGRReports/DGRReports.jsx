@@ -59,6 +59,39 @@ export default function DGRReports() {
   const [year, setYear] = React.useState(null)
   const [month, setMonth] = React.useState(null)
 
+  // Which years the archive actually holds, and which months of the chosen
+  // year. Offering a period the plant has no data for would be inviting an
+  // empty sheet, so the dropdowns are built from the archive, newest first,
+  // and open on the newest - the month and year a plant wants on opening.
+  React.useEffect(() => {
+    let dropped = false
+    fetchGenerationYears()
+      .then(res => {
+        if (dropped) return
+        const list = res?.years ?? []
+        setYears(list)
+        setYear(y => y ?? list[list.length - 1] ?? null)
+      })
+      .catch(() => { if (!dropped) setYears([]) })
+    return () => { dropped = true }
+  }, [])
+
+  React.useEffect(() => {
+    if (!year) return
+    let dropped = false
+    fetchGenerationMonths(year)
+      .then(res => {
+        if (dropped) return
+        const list = res?.months ?? []
+        setMonths(list)
+        // Keep the chosen month if that year has it; otherwise its newest.
+        setMonth(m => (list.some(x => x.month === m) ? m
+          : list[list.length - 1]?.month ?? null))
+      })
+      .catch(() => { if (!dropped) setMonths([]) })
+    return () => { dropped = true }
+  }, [year])
+
   // '' means follow the newest archived day rather than pin one. The request
   // then carries no date, the backend answers with whatever the plant has
   // most recently written, and the sheet rolls over at midnight on its own -
@@ -67,10 +100,15 @@ export default function DGRReports() {
 
   const { data: sheet, loading: busy, error, refreshing } = useFetch(
     () => (view === 'daily' ? fetchDailySheet(date || undefined)
-      : view === 'monthly' ? (month && year ? fetchMonthlySheet(month, year) : Promise.resolve(null))
-        : (year ? fetchYearlySheet(year) : Promise.resolve(null))),
+      : view === 'monthly' ? fetchMonthlySheet(month, year)
+        : fetchYearlySheet(year)),
     [view, date, month, year],
-    { refetchInterval: view === 'daily' ? REFRESH.DAILY : REFRESH.PERIOD },
+    {
+      refetchInterval: view === 'daily' ? REFRESH.DAILY : REFRESH.PERIOD,
+      // A month or a year cannot be read until its dropdowns have loaded.
+      // Asking anyway is what sent `year=null` and left the sheet empty.
+      enabled: view === 'daily' || (view === 'yearly' ? !!year : !!(month && year)),
+    },
   )
 
   const excelUrl = view === 'daily' ? dailySheetExcelUrl(date || undefined)

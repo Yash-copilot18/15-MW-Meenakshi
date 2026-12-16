@@ -14,6 +14,7 @@ API cannot disagree about what a date looks like.
 import logging
 from calendar import monthrange
 from datetime import date
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
@@ -117,9 +118,10 @@ def sheet_daily(date_: str = Query(None, alias="date"),
 
 
 @router.get("/sheet/monthly", summary="DGR parameter sheet - a row for each day")
-def sheet_monthly(month: int = Query(..., ge=1, le=12),
-                  year: int = Query(..., ge=2000, le=2100),
+def sheet_monthly(month: Optional[int] = Query(None, ge=1, le=12),
+                  year: Optional[int] = Query(None, ge=2000, le=2100),
                   db: Session = Depends(get_db)):
+    month, year = _default_period(db, month, year)
     rows = dgr_sheet.month_rows(db, month, year)
     last = monthrange(year, month)[1]
     return dgr_sheet.sheet(rows, f"Monthly Generation Report - "
@@ -128,8 +130,9 @@ def sheet_monthly(month: int = Query(..., ge=1, le=12),
 
 
 @router.get("/sheet/yearly", summary="DGR parameter sheet - twelve rows")
-def sheet_yearly(year: int = Query(..., ge=2000, le=2100),
+def sheet_yearly(year: Optional[int] = Query(None, ge=2000, le=2100),
                  db: Session = Depends(get_db)):
+    _, year = _default_period(db, None, year)
     return dgr_sheet.sheet(dgr_sheet.year_rows(db, year),
                            f"Yearly Generation Report - {year}",
                            date(year, 1, 1), date(year, 12, 31), db)
@@ -143,8 +146,8 @@ def sheet_daily_excel(date_: str = Query(None, alias="date"),
 
 
 @router.get("/sheet/monthly/excel", summary="Parameter sheet for a month as a workbook")
-def sheet_monthly_excel(month: int = Query(..., ge=1, le=12),
-                        year: int = Query(..., ge=2000, le=2100),
+def sheet_monthly_excel(month: Optional[int] = Query(None, ge=1, le=12),
+                        year: Optional[int] = Query(None, ge=2000, le=2100),
                         db: Session = Depends(get_db)):
     from app.services import generation_excel
     return _book(*generation_excel.sheet_workbook(
@@ -152,7 +155,7 @@ def sheet_monthly_excel(month: int = Query(..., ge=1, le=12),
 
 
 @router.get("/sheet/yearly/excel", summary="Parameter sheet for a year as a workbook")
-def sheet_yearly_excel(year: int = Query(..., ge=2000, le=2100),
+def sheet_yearly_excel(year: Optional[int] = Query(None, ge=2000, le=2100),
                        db: Session = Depends(get_db)):
     from app.services import generation_excel
     return _book(*generation_excel.sheet_workbook(sheet_yearly(year, db), "YGR"))
@@ -165,6 +168,23 @@ def _book(filename: str, blob: bytes) -> Response:
         headers={"Content-Disposition": f'attachment; filename="{filename}"',
                  "X-Report-Filename": filename},
     )
+
+
+def _default_period(db: Session, month: Optional[int], year: Optional[int]):
+    """Fill in a month and a year the caller did not give.
+
+    Both used to be required, so a page that had not yet loaded its dropdowns
+    sent `year=null` and got a 422 with an empty sheet behind it. The newest
+    archived period is the same answer the daily sheet already defaults to,
+    and it is the one a plant wants on opening: this month, this year.
+    """
+    if month and year:
+        return month, year
+    newest = report_excel.as_datetime(_latest_day(db))
+    if newest is None:                      # nothing archived at all
+        today = date.today()
+        return month or today.month, year or today.year
+    return month or newest.month, year or newest.year
 
 
 def _latest_day(db: Session) -> str:
