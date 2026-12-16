@@ -71,6 +71,43 @@ service, spring charged, remote position) are never reported as alarms.
 
 ---
 
+## Getting a copy on a new machine
+
+Install these first. The versions on the right are the ones this application
+has been run and verified on; the setup script checks for each and stops with
+a plain message if one is missing.
+
+| Needed | Verified on | Notes |
+|---|---|---|
+| Git | 2.56 | to clone, and to take later updates |
+| Python | 3.13 | must be on `PATH` — tick "Add python.exe to PATH" in the installer |
+| Node.js | 18 or newer (26.14 here) | ships `npm` |
+| ODBC Driver 17 for SQL Server | — | how Python reaches SQL Server; the driver is separate from SQL Server itself |
+| SQL Server holding `ACE15MW` | — | reachable from this machine, with the Windows account that will run the app able to read it |
+
+Then clone it:
+
+```powershell
+git clone https://github.com/Yash-copilot18/15-MW-Meenakshi.git
+cd 15-MW-Meenakshi
+```
+
+Git does not carry everything the application needs to run — `Backend\venv`,
+`Frontend\node_modules` and both `.env` files are deliberately left out, the
+first two because they are machine-specific and the `.env` files because they
+would put a plant's database server in a public repository. The setup script
+below creates all four, which is why a fresh clone is not yet runnable.
+
+To take later changes, from inside the folder:
+
+```powershell
+git pull
+```
+
+A pull that touches `Backend/requirements.txt` or `Frontend/package.json`
+needs the setup script run again; it reuses what is already there and leaves
+both `.env` files untouched.
+
 ## Setting it up
 
 Once per machine:
