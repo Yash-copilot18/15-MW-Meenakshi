@@ -166,7 +166,17 @@ app.include_router(saved_reports.router, prefix="/api/v1")
 app.include_router(generation_router.router, prefix="/api/v1")
 
 
-@app.get("/", tags=["Health"], summary="Who this installation is")
+# ── Hosted mode ───────────────────────────────────────────────────────────────
+# Off by default. Development runs Vite on its own port and reaches this process
+# across origins, which is why CORS_ORIGINS exists.
+#
+# With SERVE_FRONTEND=true this process also serves the built bundle, so the
+# dashboard and the API answer on ONE origin. That is what makes a single
+# published URL possible: nothing to keep in step, no second host, and no CORS
+# at all, because the browser never makes a cross-origin request.
+SERVE_FRONTEND = os.getenv("SERVE_FRONTEND", "false").strip().lower() in ("1", "true", "yes")
+
+
 def root():
     return {
         "site":        site.SITE_NAME,
@@ -175,3 +185,58 @@ def root():
         "status":      "ok",
         "docs":        "/docs" if ENABLE_API_DOCS else None,
     }
+
+
+# Always reachable at /api. It also answers at / when there is no front-end to
+# serve, so the existing contract is unchanged for a development install; when
+# there is one, index.html has / instead.
+app.add_api_route("/api", root, methods=["GET"], tags=["Health"],
+                  summary="Who this installation is")
+if not SERVE_FRONTEND:
+    app.add_api_route("/", root, methods=["GET"], tags=["Health"],
+                      summary="Who this installation is")
+else:
+    from fastapi.responses import FileResponse                    # noqa: E402
+    from fastapi.staticfiles import StaticFiles                   # noqa: E402
+    from starlette.exceptions import HTTPException as _HTTPError  # noqa: E402
+
+    _dist = os.path.abspath(os.getenv(
+        "FRONTEND_DIST",
+        os.path.join(os.path.dirname(__file__), "..", "..", "Frontend", "dist"),
+    ))
+    _index = os.path.join(_dist, "index.html")
+
+    if not os.path.isfile(_index):
+        # Not fatal: the API must still come up, because a dashboard that cannot
+        # start is a dashboard that cannot report why it did not.
+        logger.error(
+            "SERVE_FRONTEND is on but %s does not exist. Build it first: "
+            "cd Frontend; npm run build", _index,
+        )
+        app.add_api_route("/", root, methods=["GET"], tags=["Health"],
+                          summary="Who this installation is")
+    else:
+        _assets = os.path.join(_dist, "assets")
+        if os.path.isdir(_assets):
+            app.mount("/assets", StaticFiles(directory=_assets), name="assets")
+
+        # Registered last, so every router above it still wins. React routes on
+        # the client, so a deep link such as /dgr-reports arrives here as a path
+        # this server has never heard of and must answer with the shell.
+        @app.get("/{path:path}", include_in_schema=False)
+        def spa(path: str):
+            # An unknown /api/... is a wrong call, not a page. Answering it with
+            # index.html would hand JavaScript a 200 full of HTML and a parse
+            # error in place of the real 404.
+            if path.startswith(("api/", "docs", "redoc", "openapi.json",
+                                "health", "db-test")):
+                raise _HTTPError(status_code=404, detail="Not found")
+
+            # A real file - favicon, the two logos - is served as itself. The
+            # containment check keeps ../ out of the served tree.
+            target = os.path.normpath(os.path.join(_dist, path))
+            if path and target.startswith(_dist) and os.path.isfile(target):
+                return FileResponse(target)
+            return FileResponse(_index)
+
+        logger.info("Serving the built front-end from %s", _dist)

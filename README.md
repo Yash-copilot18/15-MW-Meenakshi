@@ -163,6 +163,68 @@ Windows Authentication is used for SQL Server, so no credentials are stored.
 
 ---
 
+## Giving someone a link instead
+
+The historian lives on the plant machine and is reached over Windows
+Authentication from that same machine - no username, no password, nothing
+exposed to the network. So the dashboard cannot be hosted the usual way: a cloud
+host would need the database copied out of the plant, which duplicates the
+historian and goes stale the moment it is written.
+
+The way round it is to publish the machine that already holds the data.
+
+```
+    client's browser  --HTTPS-->  Cloudflare edge
+                                        |   (outbound connection only)
+                                        v
+                              cloudflared on the plant PC
+                                        v
+                              uvicorn :8001  -->  dashboard  +  /api/v1
+                                        v
+                              ACE15MW  (local, Windows Auth, read-only)
+```
+
+`SERVE_FRONTEND=true` makes the backend serve `Frontend/dist` as well, so one
+process answers for both the dashboard and the API. One origin means one URL to
+publish and no CORS to keep in step with it - the browser never makes a
+cross-origin request. `Frontend/.env.production` leaves `VITE_API_URL` empty for
+exactly that reason, and `api.js` keeps an empty value rather than falling back
+to localhost.
+
+The tunnel dials out, so this needs no port forwarding, no inbound firewall rule
+and no static IP. The reader needs nothing installed.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\host.ps1
+```
+
+That builds the front-end, starts the API in hosted mode, opens the tunnel and
+prints the link. `-SkipBuild` reuses the existing `dist`; `-Port` moves the local
+port. Ctrl+C takes it down.
+
+`cloudflared` has to be on the machine first:
+
+```powershell
+winget install --id Cloudflare.cloudflared -e
+```
+
+### What this costs you
+
+**The link is only up while that machine is awake and the script is running.**
+It dies on sleep, reboot or a closed window. Surviving a reboot means installing
+uvicorn and cloudflared as Windows services, which this script does not do.
+
+**A quick tunnel is public and unauthenticated.** Anyone holding the address sees
+the plant, and the address changes on every run. That is a demo, not a
+deployment. For a real one, put a named tunnel on a Cloudflare account and gate
+it with Cloudflare Access, which is free for up to fifty users and asks each
+listed email address for a one-time code before anything loads.
+
+Nothing about the data path changes either way: still `SELECT` with `(NOLOCK)`
+against the local instance, still read-only, still no writes to the historian.
+
+---
+
 ## Layout
 
 ```

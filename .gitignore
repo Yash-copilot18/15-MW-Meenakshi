@@ -15,3 +15,6 @@ reports/
 # Reports), so nothing generated lands here. Kept in case REPORT_STORAGE_DIR is
 # ever pointed back inside the project.
 15 MW Meenakshi Reports/
+
+# Runtime logs from host.ps1.
+logs/

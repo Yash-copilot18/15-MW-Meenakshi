@@ -2,8 +2,14 @@
 import axios from 'axios'
 import { withAggregation } from '../utils/intervals'
 
+// An explicitly empty VITE_API_URL means "same origin": the build that the
+// backend serves itself asks for /api/v1 relatively, so one host answers for
+// both. `||` cannot express that - '' is falsy, so the hosted bundle would be
+// sent to localhost:8000, which exists on nobody's machine but a developer's.
+const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8000'
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:8000',
+  baseURL: API_BASE,
   timeout: 30000,
   headers: { 'Content-Type': 'application/json' },
 })
