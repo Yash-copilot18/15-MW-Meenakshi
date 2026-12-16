@@ -22,6 +22,7 @@ quietly rendered as zero.
 from __future__ import annotations
 
 import io
+import re
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -274,8 +275,82 @@ def _matrix_workbook(body: dict, rows: List[dict], *, sheet: str, title: str,
 # ─────────────────────────────────────────────────────────────────────────────
 # The DGR parameter sheet
 # ─────────────────────────────────────────────────────────────────────────────
-_PERIOD_PX = 150        # the first column: a date, or a month and year
-_PARAM_PX  = 104        # wide enough for "90,540.75" under a two-line heading
+# ─────────────────────────────────────────────────────────────────────────────
+# Fitting the parameter sheet to what is actually in it
+# ─────────────────────────────────────────────────────────────────────────────
+# These columns used to be a flat 104px under a 42pt header row, both guessed.
+# Seventy-two tags do not share one width: "ICR1 Incomer1 Yesterday Export"
+# wraps to four lines there, and the row was two lines short, so the heading
+# was cut off halfway through its own name.
+#
+# So the widths are measured instead. Calibri is not monospaced, and a cell has
+# to hold the widest DISPLAYED value - the data format is #,##0.000, so 45964.5
+# is drawn as "45,964.500" and needs the separators and all three decimals
+# counted. The header row is then made as tall as the column that wraps worst.
+
+_PERIOD_MIN_PX, _PERIOD_MAX_PX = 96, 150
+_PARAM_MIN_PX,  _PARAM_MAX_PX  = 112, 165
+_CELL_PAD_PX = 12               # Excel's own left/right cell padding
+_LINE_PT     = 14.5             # one line of 11pt Calibri
+_HDR_MIN_PT  = 30.0
+
+
+def _text_px(text: str, bold: bool = False) -> float:
+    """Roughly how wide a string is in Calibri 11, in pixels.
+
+    A character count is not a width: a capital W is nearly three times a
+    comma. These per-character figures are averages, close enough to choose a
+    column that fits - which is all they are used for.
+    """
+    w = 0.0
+    for ch in str(text):
+        if ch.isdigit():                 w += 7.0
+        elif ch.isupper() or ch in "WM%@": w += 8.6
+        elif ch in ".,:;'|!ijlt ":       w += 3.8
+        else:                            w += 6.6
+    return w * (1.07 if bold else 1.0)
+
+
+def _widest_word(text: str, bold: bool = False) -> float:
+    """A column narrower than this breaks a word across lines."""
+    return max((_text_px(w, bold) for w in str(text).split()), default=0.0)
+
+
+def _wrapped_lines(text: str, usable_px: float, bold: bool = True) -> int:
+    """How many lines Excel needs for this heading at this width."""
+    total = 0
+    for para in str(text).split("\n"):
+        line, count = "", 0
+        for word in para.split():
+            trial = f"{line} {word}".strip()
+            if _text_px(trial, bold) <= usable_px or not line:
+                line = trial
+            else:
+                count += 1
+                line = word
+        total += max(count + (1 if line else 0), 1)
+    return max(total, 1)
+
+
+def _shown(value, is_text: bool) -> str:
+    """What the cell actually draws, which is what has to fit."""
+    if value is None:
+        return "—"
+    if is_text:
+        return str(value)
+    return f"{float(value):,.3f}"          # the data format is #,##0.000
+
+
+def _sheet_subject(title: str) -> str:
+    """The sheet's own name, without the word the title row adds itself.
+
+    The header writes "<subject> REPORT", and these titles arrive as "Monthly
+    Generation Report - November 2026", so the banner read "...NOVEMBER 2026
+    REPORT" with REPORT twice. Drop the word here and let the header put it
+    where it belongs, at the end.
+    """
+    out = re.sub(r"\bREPORTS?\b", "", title.upper())
+    return re.sub(r"\s{2,}", " ", out).strip(" -–—")
 
 
 def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
@@ -290,26 +365,58 @@ def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
     nothing rather than an absent measurement.
     """
     cols = body["columns"]
+    rows_in = body["rows"]
     wb, buf = _book()
     ws = wb.add_worksheet(f"{kind} Sheet")
     fmt = report_excel.make_formats(wb)
-    px = _widths(ws, [_PERIOD_PX] + [_PARAM_PX] * len(cols))
+
+    heading = "DATE" if kind != "YGR" else "MONTH"
+    headings = [heading] + [
+        c["label"] + (f"\n({c['unit']})" if c["unit"] else "") for c in cols]
+
+    # Each column is made wide enough for the widest thing in it: its longest
+    # heading word, its unit, and every value it draws. Clamped at both ends so
+    # one long tag name cannot push the sheet sideways and an empty column
+    # still looks like a column. constant_memory needs the widths set before
+    # any cell is written, which is why this is all worked out up front.
+    period_px = max(
+        _widest_word(heading, bold=True),
+        max((_text_px(r["label"]) for r in rows_in), default=0.0),
+    ) + _CELL_PAD_PX
+    period_px = min(max(period_px, _PERIOD_MIN_PX), _PERIOD_MAX_PX)
+
+    param_px = []
+    for i, col in enumerate(cols):
+        widest = _widest_word(col["label"], bold=True)
+        if col["unit"]:
+            widest = max(widest, _text_px(f"({col['unit']})", bold=True))
+        for entry in rows_in:
+            if col["text"]:
+                shown = entry["texts"].get(col["name"])
+                widest = max(widest, _text_px(_shown(shown, True)))
+            else:
+                widest = max(widest, _text_px(_shown(
+                    entry["values"].get(col["name"]), False)))
+        param_px.append(min(max(widest + _CELL_PAD_PX,
+                                _PARAM_MIN_PX), _PARAM_MAX_PX))
+
+    px = _widths(ws, [period_px] + param_px)
 
     from_dt = report_excel.as_datetime(body["from"])
     to_dt   = report_excel.as_datetime(body["to"])
-    row = _header(wb, ws, fmt, px, title=body["title"].upper(),
+    row = _header(wb, ws, fmt, px, title=_sheet_subject(body["title"]),
                   from_dt=from_dt, to_dt=to_dt)
 
     # The unit belongs under the name, not after it: "ICR1 INV1 Generation
     # (MWh)" across seventy columns is unreadable, and the units differ enough
     # here - MWh beside kWh on the same meter - to be worth their own line.
-    heading = "DATE" if kind != "YGR" else "MONTH"
-    ws.write(row, 0, heading, fmt["hdr"])
-    for i, col in enumerate(cols, start=1):
-        ws.write(row, i,
-                 col["label"] + (f"\n({col['unit']})" if col["unit"] else ""),
-                 fmt["hdr"])
-    ws.set_row(row, 42)
+    for i, text in enumerate(headings):
+        ws.write(row, i, text, fmt["hdr"])
+
+    # As tall as the heading that wraps worst, so no name is cut off halfway.
+    lines = max(_wrapped_lines(text, px[i] - _CELL_PAD_PX)
+                for i, text in enumerate(headings))
+    ws.set_row(row, max(lines * _LINE_PT, _HDR_MIN_PT))
     row += 1
 
     first_data = row

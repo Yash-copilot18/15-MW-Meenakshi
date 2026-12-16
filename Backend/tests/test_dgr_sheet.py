@@ -330,6 +330,94 @@ if db is not None:
     check("a year with nothing in it offers no months",
           generation.available_months(db, 2019), [])
 
+# ─────────────────────────────────────────────────────────────────────────────
+section("The workbook fits what is in it")
+# ─────────────────────────────────────────────────────────────────────────────
+# The widths and the header height used to be two guessed constants, 104px and
+# 42pt. Seventy-two tags do not share one width: the longest heading wrapped to
+# four lines in a row two lines too short, so it was cut off mid-name. These
+# check the rendered file, not the code that wrote it.
+if db is not None:
+    import re as _re, zipfile                                     # noqa: E402
+    from openpyxl import load_workbook                            # noqa: E402
+    from openpyxl.utils import get_column_letter                  # noqa: E402
+    from app.services import generation_excel as gx               # noqa: E402
+
+    def _true_widths(path, n):
+        """XlsxWriter writes equal widths as one <col> range, and openpyxl
+        reports only its first letter - read the ranges themselves."""
+        x = zipfile.ZipFile(path).read("xl/worksheets/sheet1.xml").decode()
+        block = _re.search(r"<cols>(.*?)</cols>", x)
+        w = {c: 8.43 for c in range(1, n + 1)}
+        if block:
+            for lo, hi, width in _re.findall(
+                    r'<col min="(\d+)" max="(\d+)" width="([\d.]+)"', block.group(1)):
+                for c in range(int(lo), min(int(hi), n) + 1):
+                    w[c] = float(width)
+        return {c: round(v * 7) for c, v in w.items()}
+
+    import tempfile                                               # noqa: E402
+    tmp = tempfile.mkdtemp(prefix="dgr_fit_")
+    for kind, rows, title, a, b in (
+            ("DGR", sheet.day_rows(db, "2026-11-30", "2026-11-30"),
+             "Daily Generation Report", date(2026, 11, 30), date(2026, 11, 30)),
+            ("MGR", sheet.month_rows(db, 11, 2026),
+             "Monthly Generation Report - November 2026", date(2026, 11, 1), date(2026, 11, 30)),
+            ("YGR", sheet.year_rows(db, 2026),
+             "Yearly Generation Report - 2026", date(2026, 1, 1), date(2026, 12, 31))):
+        body = sheet.sheet(rows, title, a, b, db)
+        name, blob = gx.sheet_workbook(body, kind)
+        path = os.path.join(tmp, f"{kind}.xlsx")
+        with open(path, "wb") as fh:
+            fh.write(blob)
+        ws = load_workbook(path).active
+        widths = _true_widths(path, ws.max_column)
+
+        # The title row adds the word REPORT itself.
+        shown_title = str(ws["A4"].value)
+        check(f"{kind}: the title says REPORT once",
+              shown_title.upper().count("REPORT"), 1)
+        check(f"{kind}: and still names the plant's report",
+              shown_title.endswith("REPORT"), True)
+
+        # Every heading fits the row it is on.
+        need = max(gx._wrapped_lines(ws.cell(6, c).value, widths[c] - gx._CELL_PAD_PX)
+                   for c in range(1, ws.max_column + 1) if ws.cell(6, c).value)
+        check(f"{kind}: the header row holds its tallest heading",
+              ws.row_dimensions[6].height >= need * gx._LINE_PT - 0.01, True)
+
+        # Every figure fits its column, so none renders as ####.
+        wide = []
+        for c in range(2, ws.max_column + 1):
+            for r in range(7, 6 + len(body["rows"]) + 1):
+                v = ws.cell(r, c).value
+                if v is None:
+                    continue
+                drawn = f"{float(v):,.3f}" if isinstance(v, (int, float)) else str(v)
+                if gx._text_px(drawn) > widths[c] - gx._CELL_PAD_PX:
+                    wide.append(f"{get_column_letter(c)}{r}={drawn}")
+        check(f"{kind}: no figure is too wide for its column", wide[:4], [])
+
+        # And every period label fits the first column.
+        over = [str(ws.cell(r, 1).value)
+                for r in range(7, 6 + len(body["rows"]) + 1)
+                if ws.cell(r, 1).value
+                and gx._text_px(str(ws.cell(r, 1).value)) > widths[1] - gx._CELL_PAD_PX]
+        check(f"{kind}: no date or month is too wide for its column", over, [])
+
+        check(f"{kind}: the columns stay within their bounds",
+              all(gx._PARAM_MIN_PX - 8 <= widths[c] <= gx._PARAM_MAX_PX + 8
+                  for c in range(2, ws.max_column + 1)), True)
+
+    # The word the header adds is dropped wherever it already appears.
+    check("a subject keeps its own words",
+          gx._sheet_subject("Monthly Generation Report - November 2026"),
+          "MONTHLY GENERATION - NOVEMBER 2026")
+    check("a trailing REPORT goes too",
+          gx._sheet_subject("Daily Generation Report"), "DAILY GENERATION")
+    check("a subject without the word is untouched",
+          gx._sheet_subject("Yearly Generation - 2026"), "YEARLY GENERATION - 2026")
+
     db.close()
 
 print("\n" + "-" * 13 + f"\n\n{PASS} passed, {FAIL} failed, {SKIP} skipped")
