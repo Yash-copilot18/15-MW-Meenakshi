@@ -52,6 +52,22 @@ if (-not $cf) {
     throw "cloudflared not found."
 }
 
+# A port already in use is the whole failure mode here: uvicorn exits with
+# WinError 10048, and a health check against that port then answers happily from
+# whatever was already there - which serves no front-end, so the tunnel would
+# publish a JSON stub of a dashboard.
+$held = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
+if ($held) {
+    $owner = (Get-Process -Id $held[0].OwningProcess -ErrorAction SilentlyContinue)
+    Write-Output ""
+    Write-Output "Port $Port is already in use by $($owner.ProcessName) (pid $($owner.Id))."
+    Write-Output "That is probably the development backend. Either stop it, or pick"
+    Write-Output "another port:"
+    Write-Output ""
+    Write-Output "  .\host.ps1 -Port 8011"
+    throw "Port $Port is in use."
+}
+
 Step "Building the front-end"
 if ($SkipBuild) {
     if (-not (Test-Path (Join-Path $frontend "dist\index.html"))) { throw "No existing build to reuse. Drop -SkipBuild." }
@@ -77,12 +93,17 @@ $api = Start-Process -FilePath $venvPy `
     -PassThru
 Write-Output "uvicorn pid $($api.Id), logging to logs\api.log"
 
+# Two things have to be true, and the obvious check establishes neither on its
+# own: that the process WE started is alive, and that the thing answering is in
+# hosted mode. Hosted mode serves index.html at / - development serves JSON - so
+# the content type is what tells the two apart.
 $up = $false
 foreach ($i in 1..30) {
     Start-Sleep -Milliseconds 700
+    if ($api.HasExited) { break }
     try {
-        $r = Invoke-WebRequest "http://127.0.0.1:$Port/health" -UseBasicParsing -TimeoutSec 3
-        if ($r.StatusCode -eq 200) { $up = $true; break }
+        $r = Invoke-WebRequest "http://127.0.0.1:$Port/" -UseBasicParsing -TimeoutSec 3
+        if ($r.StatusCode -eq 200 -and $r.Headers["Content-Type"] -match "text/html") { $up = $true; break }
     } catch { }
 }
 if (-not $up) {
@@ -104,8 +125,11 @@ $tun = Start-Process -FilePath $cf.Source `
 Write-Output "cloudflared pid $($tun.Id)"
 
 # cloudflared prints the hostname it was given once the edge accepts it.
+# A quick tunnel can take the better part of a minute to be given a hostname,
+# and 28 seconds was not enough: the first run died here with the request still
+# in flight.
 $url = $null
-foreach ($i in 1..40) {
+foreach ($i in 1..120) {
     Start-Sleep -Milliseconds 700
     $hit = Select-String -Path $tunLog,(Join-Path $logDir "tunnel.err.log") `
                          -Pattern "https://[-a-z0-9]+\.trycloudflare\.com" `
