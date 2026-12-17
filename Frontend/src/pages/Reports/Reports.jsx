@@ -759,7 +759,6 @@ export default function Reports() {
   // Excel export scope. Off: only the selected equipment type's worksheet carries
   // rows and the other three say they were not part of the report. On: all four
   // worksheets are filled from their own tables.
-  const [includeAllTypes, setIncludeAllTypes] = useState(false)
   const [loadJob,       setLoadJob]       = useState(null)  // { pct, message, status }
   const esRef     = useRef(null)
   const loadEsRef = useRef(null)
@@ -1306,7 +1305,10 @@ export default function Reports() {
     setLoadingExport(true); setExportLabel('Excel')
     const t0 = performance.now()
     try {
-      const payload = { ...buildPayload(1, 10000), include_all_types: includeAllTypes }
+      // The scope control is gone; an export carries the selected type's rows,
+      // which is what the unticked box always meant. The key stays so the
+      // request the backend validates is the same one as before.
+      const payload = { ...buildPayload(1, 10000), include_all_types: false }
       const info = await exportReportWorkbook(payload)
       // The backend writes the workbook before it answers and checks its size on
       // disk, so a filename here means the file exists. No copy is fetched to the
@@ -1637,8 +1639,8 @@ export default function Reports() {
               · Inverter  → one workbook per room, one worksheet per inverter (ICR1 INV1 …), so
                             there is no scope to choose.
               · SMB       → one worksheet per combiner box, sixty of them.
-              · any other → one worksheet per equipment category, and this decides
-                            how many of the four carry rows. */}
+              · any other → one worksheet per equipment category, carrying the
+                            rows of the type that was selected. */}
           {eqType === 'Inverter' ? (
             <span className="text-[11px] text-ge-text3"
               title="ICR1 INV1 · ICR1 INV2 · ICR2 INV1 · ICR2 INV2">
@@ -1654,17 +1656,7 @@ export default function Reports() {
               title="ICR1_INV1_SMB1…SMB17 · ICR1_INV2_SMB1…SMB17 · ICR2_INV1_SMB1…SMB13 · ICR2_INV2_SMB1…SMB13">
               Workbook: one sheet per combiner box (60)
             </span>
-          ) : (
-            <label className="flex items-center gap-1.5 text-[11px] text-ge-text2 cursor-pointer select-none"
-              title={includeAllTypes
-                ? 'All four worksheets are filled from their own tables'
-                : `Only the ${eqType || 'selected'} worksheet carries rows; the other three say they were not part of the report`}>
-              <input type="checkbox" className="accent-ge-accent"
-                checked={includeAllTypes}
-                onChange={e => setIncludeAllTypes(e.target.checked)} />
-              All four equipment types
-            </label>
-          )}
+          ) : null}
 
           {result && (
             <div className="ml-auto flex items-center gap-3">
