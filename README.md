@@ -194,6 +194,31 @@ to localhost.
 The tunnel dials out, so this needs no port forwarding, no inbound firewall rule
 and no static IP. The reader needs nothing installed.
 
+### If the reader is on this network, skip the tunnel
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\host.ps1 -Lan -Port 8011
+```
+
+`-Lan` binds every interface instead of loopback and prints this machine's
+address - `http://192.168.x.x:8011`. Nothing is published to the internet, there
+is no account and no tunnel, and so there is nothing for a network policy to
+refuse. This is the one to use whenever it is available.
+
+Binding every interface is not sufficient on its own: Windows Firewall drops the
+connection, and silently, which reads at the other end as a site that is down.
+The script adds the rule when it is run elevated and prints it when it is not:
+
+```powershell
+New-NetFirewallRule -DisplayName '15 MW Meenakshi dashboard (8011)' -Direction Inbound -Protocol TCP -LocalPort 8011 -Action Allow -Profile Private,Domain
+```
+
+A quick tunnel is blocked on some networks by content policy. `cloudflared`
+reports it as `failed to unmarshal quick Tunnel: invalid character '<'` - the
+filter answered with an HTML block page where Cloudflare's JSON was expected.
+That is a control somebody else set, so the answer is `-Lan`, or a named tunnel
+on the organisation's own Cloudflare account, not a way around it.
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\host.ps1
 ```

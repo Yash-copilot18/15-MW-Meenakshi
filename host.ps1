@@ -16,11 +16,22 @@
 #
 #   -Port <n>    the local port to serve on (default 8001)
 #   -SkipBuild   reuse Frontend\dist instead of rebuilding
+#   -Lan         serve to this network instead of opening a tunnel
+#
+# -Lan is the one to use when the reader is on the same network. It binds every
+# interface rather than loopback and prints this machine's address, so there is
+# nothing published to the internet, no account and no tunnel - and so nothing
+# for a network policy to refuse.
 
 param(
     [int]    $Port = 8001,
-    [switch] $SkipBuild
+    [switch] $SkipBuild,
+    [switch] $Lan
 )
+
+# Loopback alone is unreachable from another machine, which is the whole point
+# of -Lan. Without it, nothing but the tunnel can see the server.
+$bindHost = if ($Lan) { "0.0.0.0" } else { "127.0.0.1" }
 
 $ErrorActionPreference = "Stop"
 $root     = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -38,8 +49,9 @@ if (-not (Test-Path $venvPy)) { throw "Backend\venv is missing. Run setup.ps1 fi
 & $venvPy -V
 if (-not (Test-Path (Join-Path $backend ".env"))) { throw "Backend\.env is missing. Run setup.ps1 first." }
 
-$cf = Get-Command cloudflared -ErrorAction SilentlyContinue
-if (-not $cf) {
+$cf = $null
+if (-not $Lan) { $cf = Get-Command cloudflared -ErrorAction SilentlyContinue }
+if (-not $Lan -and -not $cf) {
     Write-Output ""
     Write-Output "cloudflared is not installed - it is what makes the link public."
     Write-Output "Install it, then run this script again:"
@@ -86,7 +98,7 @@ Step "Starting the API"
 # has a single port to publish.
 $env:SERVE_FRONTEND = "true"
 $api = Start-Process -FilePath $venvPy `
-    -ArgumentList "-m","uvicorn","app.main:app","--host","127.0.0.1","--port","$Port" `
+    -ArgumentList "-m","uvicorn","app.main:app","--host",$bindHost,"--port","$Port" `
     -WorkingDirectory $backend `
     -RedirectStandardOutput (Join-Path $logDir "api.log") `
     -RedirectStandardError  (Join-Path $logDir "api.err.log") `
@@ -113,6 +125,62 @@ if (-not $up) {
     throw "API failed to start."
 }
 Write-Output "API healthy on http://127.0.0.1:$Port"
+
+if ($Lan) {
+    Step "Opening the port to this network"
+
+    # Binding every interface is not enough on Windows: the firewall still drops
+    # the connection, and it does so silently, which reads to the person at the
+    # other end as "the site is down".
+    $ruleName = "15 MW Meenakshi dashboard ($Port)"
+    $rule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+    if ($rule) {
+        Write-Output "Firewall rule already present."
+    } else {
+        $admin = ([Security.Principal.WindowsPrincipal] `
+                  [Security.Principal.WindowsIdentity]::GetCurrent()
+                 ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if ($admin) {
+            New-NetFirewallRule -DisplayName $ruleName -Direction Inbound `
+                -Protocol TCP -LocalPort $Port -Action Allow `
+                -Profile Private,Domain | Out-Null
+            Write-Output "Added a firewall rule for port $Port (private and domain networks)."
+        } else {
+            Write-Output "No firewall rule for port $Port, and this window is not elevated."
+            Write-Output "If the other machine cannot reach the dashboard, run this once"
+            Write-Output "in an administrator PowerShell:"
+            Write-Output ""
+            Write-Output "  New-NetFirewallRule -DisplayName '$ruleName' -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private,Domain"
+        }
+    }
+
+    $addrs = Get-NetIPAddress -AddressFamily IPv4 |
+             Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+             Select-Object -ExpandProperty IPAddress
+
+    Step "Done"
+    Write-Output "The dashboard is live on this network at:"
+    Write-Output ""
+    foreach ($a in $addrs) { Write-Output "    http://${a}:$Port" }
+    Write-Output ""
+    Write-Output "Anyone on this network can open that. Nothing is published to the"
+    Write-Output "internet. The address lasts as long as this machine keeps it, and"
+    Write-Output "the dashboard lasts as long as this window stays open."
+    Write-Output ""
+    Write-Output "Press Ctrl+C to take it down."
+
+    try {
+        while ($true) {
+            Start-Sleep -Seconds 5
+            if ($api.HasExited) { Write-Output "The API stopped. See logs\api.err.log."; break }
+        }
+    } finally {
+        Write-Output "Stopping..."
+        Stop-Process -Id $api.Id -Force -ErrorAction SilentlyContinue
+        Write-Output "Stopped."
+    }
+    return
+}
 
 Step "Opening the tunnel"
 $tunLog = Join-Path $logDir "tunnel.log"
