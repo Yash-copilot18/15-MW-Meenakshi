@@ -81,8 +81,9 @@ export function PowerTrendChart({ data }) {
   return (
     <ResponsiveContainer width="100%" height="100%">
       {/* right margin leaves room for the 19:00 tick, which would otherwise be
-          clipped to "19:0" at the edge of the plotting area. */}
-      <AreaChart data={data} margin={{ top: 4, right: 18, left: -16, bottom: 0 }}>
+          clipped to "19:0" at the edge of the plotting area. bottom leaves room
+          for the axis title below the tick labels. */}
+      <AreaChart data={data} margin={{ top: 4, right: 18, left: -16, bottom: 16 }}>
         <defs>
           <linearGradient id="powerGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="5%"  stopColor={C.blue} stopOpacity={0.25} />
@@ -91,7 +92,9 @@ export function PowerTrendChart({ data }) {
         </defs>
         <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
         <XAxis dataKey="hour" tick={{ fill: C.text3, fontSize: 10 }} axisLine={false} tickLine={false}
-               ticks={ticks} interval={0} minTickGap={0} />
+               ticks={ticks} interval={0} minTickGap={0}
+               label={{ value: 'Time', position: 'insideBottom', offset: -12,
+                        fill: C.text3, fontSize: 10 }} />
         <YAxis tick={{ fill: C.text3, fontSize: 10 }} axisLine={false} tickLine={false}
                tickFormatter={v => `${v}MW`} />
         <Tooltip content={<CustomTooltip unit=" MW" />} />
