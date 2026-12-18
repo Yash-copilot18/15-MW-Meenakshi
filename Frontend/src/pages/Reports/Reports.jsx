@@ -1661,28 +1661,12 @@ export default function Reports() {
 
           <ExportBtn onClick={handleExportExcel} icon="📗" label="Excel" />
 
-          {/* Excel export scope.
-              · Inverter  → one workbook per room, one worksheet per inverter (ICR1 INV1 …), so
-                            there is no scope to choose.
-              · SMB       → one worksheet per combiner box, sixty of them.
-              · any other → one worksheet per equipment category, carrying the
-                            rows of the type that was selected. */}
-          {eqType === 'Inverter' ? (
-            <span className="text-[11px] text-ge-text3"
-              title="ICR1 INV1 · ICR1 INV2 · ICR2 INV1 · ICR2 INV2">
-              Workbook: one sheet per inverter
-            </span>
-          ) : eqType === 'IDT' ? (
-            <span className="text-[11px] text-ge-text3"
-              title="One worksheet per inverter duty transformer">
-              Workbook: one sheet per transformer
-            </span>
-          ) : eqType === 'SMB' ? (
-            <span className="text-[11px] text-ge-text3"
-              title="ICR1_INV1_SMB1…SMB17 · ICR1_INV2_SMB1…SMB17 · ICR2_INV1_SMB1…SMB13 · ICR2_INV2_SMB1…SMB13">
-              Workbook: one sheet per combiner box (60)
-            </span>
-          ) : null}
+          {/* The "Workbook: one sheet per …" caption that stood here is gone.
+              It described how the export lays its worksheets out - per
+              inverter, per transformer, per combiner box - which is visible
+              the moment the workbook is opened and did not need saying beside
+              the button. The export itself is unchanged: the same workbook,
+              with the same worksheets, as before. */}
 
           {result && (
             <div className="ml-auto flex items-center gap-3">
