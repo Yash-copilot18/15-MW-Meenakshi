@@ -72,6 +72,18 @@ function toISO(dtLocal) {
   return s.length === 16 ? `${s}:00` : s      // 2026-11-13T00:00 -> 2026-11-13T00:00:00
 }
 
+// The From/To controls are dates, not datetimes - nobody asked a plant for a
+// report that starts at 04:32. The state behind them stays a datetime string, so
+// toISO, the interval rule and a saved report's from_date are all unchanged; the
+// time is simply fixed at the ends of the day.
+//
+// Anchoring matters more than it looks: a day picked in a date control means the
+// WHOLE day, so the end has to be 23:59 rather than 00:00, or asking for the 1st
+// to the 1st would return a single instant and an empty report.
+const dayPart    = s => String(s || '').slice(0, 10)
+const atDayStart = s => (s ? `${dayPart(s)}T00:00` : '')
+const atDayEnd   = s => (s ? `${dayPart(s)}T23:59` : '')
+
 // ── Virtualized data table ──────────────────────────────────────────────────
 // Dependency-free row virtualization: only the rows in (and near) the viewport
 // are ever in the DOM, so the preview can show EVERY selected equipment (hundreds
@@ -742,8 +754,8 @@ export default function Reports() {
       .then(r => {
         if (cancelled || !r?.from || !r?.to) return
         setDataRange(r)
-        setFromDate(prev => prev || String(r.from).slice(0, 16))
-        setToDate(prev => prev || String(r.to).slice(0, 16))
+        setFromDate(prev => prev || atDayStart(r.from))
+        setToDate(prev => prev || atDayEnd(r.to))
       })
       .catch(() => { /* the banner just stays hidden */ })
     return () => { cancelled = true }
@@ -978,8 +990,8 @@ export default function Reports() {
       stage:        'eq',
     }
     autoLoadRef.current = !!autoLoad
-    if (cfg.from_date)    setFromDate(cfg.from_date)
-    if (cfg.to_date)      setToDate(cfg.to_date)
+    if (cfg.from_date)    setFromDate(atDayStart(cfg.from_date))
+    if (cfg.to_date)      setToDate(atDayEnd(cfg.to_date))
     if (cfg.interval)     setInterval(cfg.interval)
     if (cfg.agg_function) setAgg(cfg.agg_function)
     if (cfg.page_size)    setPageSize(cfg.page_size)
@@ -1561,12 +1573,14 @@ export default function Reports() {
         )}
         <FormRow>
           <FormGroup label="From Date">
-            <input type="datetime-local" className="form-control"
-              value={fromDate} onChange={e => setFromDate(e.target.value)} />
+            <input type="date" className="form-control"
+              value={dayPart(fromDate)}
+              onChange={e => setFromDate(atDayStart(e.target.value))} />
           </FormGroup>
           <FormGroup label="To Date">
-            <input type="datetime-local" className="form-control"
-              value={toDate} onChange={e => setToDate(e.target.value)} />
+            <input type="date" className="form-control"
+              value={dayPart(toDate)}
+              onChange={e => setToDate(atDayEnd(e.target.value))} />
           </FormGroup>
           <FormGroup label="Time Interval">
             <select className="form-control" value={interval}
