@@ -163,6 +163,91 @@ Windows Authentication is used for SQL Server, so no credentials are stored.
 
 ---
 
+## Running it in production
+
+The two terminals above are for development. On the plant machine the
+dashboard should come up on its own after a reboot and stay up after whoever
+started it logs off — which is what `serve.ps1` and `install-service.ps1` are
+for.
+
+### One command, run once, as administrator
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-service.ps1
+```
+
+That registers a Scheduled Task, **15 MW Meenakshi Dashboard**, which runs
+`serve.ps1` at startup and restarts it up to three times if it dies. Then:
+
+```powershell
+.\install-service.ps1 -Status
+```
+
+```powershell
+.\install-service.ps1 -Uninstall
+```
+
+`-Port` and `-Bind` change where it serves (defaults: 8001, every interface).
+`-Status` reports the task and the port separately, because they fail apart: a
+task can be registered and dead, or absent while something else answers on the
+port.
+
+### What production mode changes
+
+`serve.ps1` sets three variables in its own environment rather than editing
+`Backend\.env`, so one checkout runs either way without a file being edited
+back and forth:
+
+| Variable | Effect |
+|---|---|
+| `APP_ENV=production` | `/docs`, `/redoc` and `/openapi.json` answer 404 |
+| `SERVE_FRONTEND=true` | one process serves both the dashboard and `/api/v1` |
+| `LOG_DIR=logs` | adds a rotating log file beside the stdout one |
+
+The log is capped at `(LOG_BACKUPS + 1) × LOG_MAX_MB` — 25 MB by default.
+Without that ceiling an unattended server fills the disk, and on a plant
+machine the first thing to break is the historian's own writes, not the
+dashboard.
+
+The access log is off. The dashboard polls KPIs every 8 seconds and charts
+every 60, so one open browser tab writes roughly 40,000 lines a day — which
+buries the startup errors and stale-feed warnings that are the reason to read
+the log at all.
+
+### Why a Scheduled Task, and not a Windows service
+
+A real service needs a service-shaped executable. Python is not one, so the
+usual route is a third-party wrapper (NSSM, WinSW) downloaded onto a plant
+machine. A Scheduled Task with an at-startup trigger is built into Windows,
+needs nothing downloaded, and gives the two things that matter: it starts
+without a user logged on, and it restarts on failure.
+
+### Why it does not run as SYSTEM
+
+The app reads the historian over Windows Authentication. On this installation
+`ACE15MW` has **no database users of its own** — access comes from being a SQL
+sysadmin, and the sysadmins are the plant accounts. `NT AUTHORITY\SYSTEM` has a
+server login but is not one of them, so a task running as SYSTEM would connect
+to SQL Server and then be refused the database: the dashboard would start and
+every tile would be empty.
+
+So the task runs as a named account that can already read the historian —
+yours by default, or `-User DOMAIN\account`. It uses the S4U logon type, which
+runs without the user logged on and **needs no password stored anywhere**:
+not in the script, not on disk. Nothing in SQL Server is changed by any of
+this.
+
+### Reaching it from another machine
+
+`-Bind 0.0.0.0` is the default, but binding every interface is not enough on
+Windows — without an inbound firewall rule the connection is dropped silently,
+which reads at the far end as "the site is down". The installer adds the rule
+when it can. On a domain machine Group Policy may refuse it even when
+elevated; the installer says so and carries on, and the fix is an IT request
+for inbound TCP on that port, not a change here.
+
+---
+
 ## Giving someone a link instead
 
 The historian lives on the plant machine and is reached over Windows

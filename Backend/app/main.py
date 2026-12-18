@@ -12,6 +12,7 @@ import logging
 import os
 import sys
 from contextlib import asynccontextmanager
+from logging.handlers import RotatingFileHandler
 
 # Read .env before anything else looks at the environment. load_dotenv resolves
 # relative to the working directory, so the server has to be started from the
@@ -30,12 +31,46 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import site
 
+# ── Logging ───────────────────────────────────────────────────────────────────
+# stdout always, and a rotating file as well when LOG_DIR is set.
+#
+# The file handler is what makes this safe to leave running. Unattended, the
+# process writes to the same log for months: without rotation that file grows
+# until the disk is full, and on a plant machine the first symptom is the
+# historian failing to write, not the dashboard. Five files of 5 MB is a hard
+# ceiling of 25 MB, which is weeks of INFO at this request rate.
+#
+# A log directory that cannot be created is NOT fatal: the process still comes
+# up on stdout, because a service that refuses to start over its own logging
+# leaves nobody able to find out why.
+_LOG_FMT = "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"
+_handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+
+_log_dir = os.getenv("LOG_DIR", "").strip()
+_log_file_error = None
+if _log_dir:
+    try:
+        os.makedirs(_log_dir, exist_ok=True)
+        _handlers.append(RotatingFileHandler(
+            os.path.join(_log_dir, "meenakshi-api.log"),
+            maxBytes=int(os.getenv("LOG_MAX_MB", "5")) * 1024 * 1024,
+            backupCount=int(os.getenv("LOG_BACKUPS", "5")),
+            encoding="utf-8",
+        ))
+    except Exception as exc:                       # noqa: BLE001
+        _log_file_error = f"{type(exc).__name__}: {exc}"
+
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-    stream=sys.stdout,
+    format=_LOG_FMT,
+    handlers=_handlers,
+    force=True,
 )
 logger = logging.getLogger(__name__)
+if _log_file_error:
+    logger.warning("No log file (continuing on stdout only): %s", _log_file_error)
+elif _log_dir:
+    logger.info("Logging to %s", os.path.join(_log_dir, "meenakshi-api.log"))
 
 
 @asynccontextmanager
