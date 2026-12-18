@@ -149,6 +149,13 @@ def make_formats(wb) -> Dict:
         "section": wb.add_format({"font_name": "Calibri", "font_size": 11, "bold": True,
                                   "font_color": BLACK, "bg_color": GRAY_HDR,
                                   "align": "left", "valign": "vcenter", **base}),
+        # The same band, right-aligned, for the FIGURES on a section/total row.
+        # A total written with "section" sat at the left of a column whose data
+        # is right-aligned, so the one number a reader goes looking for was the
+        # one that did not line up with the column it totals.
+        "section_num": wb.add_format({"font_name": "Calibri", "font_size": 11, "bold": True,
+                                      "font_color": BLACK, "bg_color": GRAY_HDR,
+                                      "align": "right", "valign": "vcenter", **base}),
         # Metadata — plain black label/value, left-aligned, no fill or border.
         "meta_lbl": wb.add_format({"font_name": "Calibri", "font_size": 9, "bold": True,
                                    "font_color": BLACK, "align": "left", "valign": "vcenter"}),
@@ -175,7 +182,13 @@ def make_formats(wb) -> Dict:
         "num_even": data("right", WHITE, num=True), "num_odd": data("right", ROW_ALT, num=True),
         "int_even": data("right", WHITE), "int_odd": data("right", ROW_ALT),
         "txt_even": data("left", WHITE),  "txt_odd": data("left", ROW_ALT),
-        "na_even": data("center", WHITE), "na_odd": data("center", ROW_ALT),
+        # The em-dash stands in for a READING, and readings are right-aligned.
+        # Centring it broke every column that had both: in a yearly sheet the
+        # nine months with no data sat mid-cell while the three with data hugged
+        # the right edge, so the column read as ragged rather than as a column
+        # with gaps in it. Right-aligned, a dash falls exactly where its number
+        # would have been.
+        "na_even": data("right", WHITE), "na_odd": data("right", ROW_ALT),
     }
 
 

@@ -140,8 +140,10 @@ def _total_row(ws, row: int, fmt: Dict, label: str, total: Optional[float],
     for c in range(span):
         ws.write(row, c, "", fmt["section"])
     ws.write(row, label_col, label, fmt["section"])
+    # The label stays left; the figure is right-aligned so it lands under the
+    # column it totals.
     ws.write(row, label_col + 1,
-             "—" if total is None else f"{total:,.3f}", fmt["section"])
+             "—" if total is None else f"{total:,.3f}", fmt["section_num"])
     ws.set_row(row, 18)
 
 
@@ -254,12 +256,13 @@ def _matrix_workbook(body: dict, rows: List[dict], *, sheet: str, title: str,
     for c in range(span):
         ws.write(row, c, "", fmt["section"])
     ws.write(row, 0, total_label, fmt["section"])
+    # Labels left, figures right - each total under its own column.
     for c, inv in enumerate(invs, start=1):
         v = totals["inverters"].get(inv)
-        ws.write(row, c, "—" if v is None else f"{v:,.3f}", fmt["section"])
+        ws.write(row, c, "—" if v is None else f"{v:,.3f}", fmt["section_num"])
     ws.write(row, len(invs) + 1,
              "—" if totals["total_mwh"] is None else f"{totals['total_mwh']:,.3f}",
-             fmt["section"])
+             fmt["section_num"])
     ws.set_row(row, 18)
     row += 2
 
