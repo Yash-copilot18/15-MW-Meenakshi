@@ -10,7 +10,7 @@ import {
   intervalsForRange, resolveInterval,
   showsAggregation, withAggregation,
 } from '../../utils/intervals'
-import { getPreset, hasPreset, presetEquipmentIds } from '../../utils/reportPresets'
+import { getPreset, hasPreset } from '../../utils/reportPresets'
 import {
   fetchReportEquipmentTypes,
   fetchReportEquipmentList,
@@ -858,25 +858,28 @@ export default function Reports() {
       return
     }
 
-    // Multi-equipment type → load the selectable equipment list, then preselect the
-    // identifiers this report type's preset asks for (all devices, or just the first
-    // for very wide sources). Selecting equipment cascades into the tag effect below,
-    // which auto-selects every tag those devices expose in the database.
+    // Multi-equipment type → load the selectable equipment list and leave it
+    // unselected. The picker used to tick the type's preset for you (every
+    // device, or just the first), which meant a report could be run against
+    // equipment nobody chose - ICR1 arrives already ticked, the operator does
+    // not notice, and the export is of ICR1 alone. The choice is now made
+    // deliberately or not at all; Load and Export already refuse an empty
+    // selection with "Select Equipment Identifier".
     setLoadingEqList(true)
     setSelectedEqIds(new Set())
     fetchReportEquipmentList(eqType)
       .then(data => {
         const list = safeArr(data)
         setEqList(list)
-        // Restoring a saved report → reselect exactly the saved identifiers that
-        // still exist; otherwise fall back to the type's preset selection.
+        // Restoring a saved report is the one case that still selects for you,
+        // and only ever the identifiers the report was saved with. Where none
+        // of them survive, the picker stays empty rather than substituting a
+        // different device under a saved report's name.
         if (restoreRef.current && restoreRef.current.stage === 'eq') {
           const wanted = (restoreRef.current.equipmentIds || [])
             .filter(id => list.some(e => e.equipment_id === id))
-          setSelectedEqIds(new Set(wanted.length ? wanted : presetEquipmentIds(eqType, list)))
+          setSelectedEqIds(new Set(wanted))
           restoreRef.current.stage = 'tags'
-        } else {
-          setSelectedEqIds(new Set(presetEquipmentIds(eqType, list)))
         }
       })
       .catch(() => setEqList([]))
@@ -965,9 +968,10 @@ export default function Reports() {
 
   // ── Preconfigured report ──────────────────────────────────────────────────────
   // Picking a report type loads its preset: default Time Interval and Aggregation
-  // here, default Equipment Identifier(s) in the equipment effect above, and every
-  // tag of those identifiers in the tag effect. Nothing is locked — each field is a
-  // normal control the user can change before loading or exporting.
+  // here, and every tag of whatever identifiers are chosen in the tag effect.
+  // Equipment is NOT part of this — the Equipment Identifier list opens empty and
+  // waits to be chosen. Nothing is locked — each field is a normal control the
+  // user can change before loading or exporting.
   const selectReportType = useCallback((type) => {
     setEqType(type)
     if (!type) return

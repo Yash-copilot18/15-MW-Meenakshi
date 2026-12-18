@@ -9,10 +9,10 @@
 // is selected, start from these settings" — the user can change every one of them
 // before loading, exporting, or saving a schedule.
 //
-// A preset never hardcodes equipment names or counts: `equipment` is a policy
-// ('all' | 'first') resolved against the equipment list the backend returns for
-// the type, and tags are always taken from the database schema for the selected
-// equipment (see `tags: 'all'`).
+// A preset never hardcodes equipment names or counts, and it no longer picks
+// equipment at all: the Equipment Identifier list opens unselected so the
+// choice is always a deliberate one. Tags are still taken from the database
+// schema for whatever equipment the user selects (see `tags: 'all'`).
 //
 // Imported by:
 //   · pages/Reports/Reports.jsx — Report Automation screen
@@ -22,8 +22,9 @@
 
 import { DEFAULT_AGG } from './intervals'
 
-// equipment : 'all'   → preselect every identifier the type exposes
-//             'first' → preselect the first identifier only (heavy/wide sources)
+// equipment : descriptive only, and not applied. It recorded which identifiers
+//             the type would preselect ('all' | 'first'); nothing preselects
+//             them now. Kept because the `note` text below reads against it.
 // interval  : default Time Interval (key from utils/intervals INTERVALS)
 // agg       : default Aggregation — ignored by instant intervals
 // format    : default Export Format ('Excel' | 'CSV')
@@ -101,14 +102,3 @@ export const hasPreset = type =>
   Object.prototype.hasOwnProperty.call(REPORT_PRESETS, type)
 
 export const getPreset = type => REPORT_PRESETS[type] || FALLBACK_PRESET
-
-/**
- * Resolve a preset's equipment policy against the identifiers the backend
- * returned for the type. Returns an array of equipment_id strings (possibly
- * empty when the list has not loaded yet).
- */
-export function presetEquipmentIds(type, eqList) {
-  const ids = (eqList || []).map(e => e?.equipment_id).filter(Boolean)
-  if (ids.length === 0) return []
-  return getPreset(type).equipment === 'all' ? ids : ids.slice(0, 1)
-}
