@@ -34,9 +34,20 @@ export function useDashboardData() {
   const kpis = kpi.data || {}
 
   // ── Normalized chart series (no mock fallbacks — real data or empty) ──────
+  // The power trend arrives as the full 05:30-19:00 window, one point every
+  // half hour, with `power: null` for a slot the archive has no reading for.
+  // So the array is never empty, and its length cannot answer "is there data
+  // to draw?" - `powerHasData` does, by looking for a slot that was measured.
   const powerSeries = useMemo(
-    () => (power.data?.data ?? []).map(r => ({ hour: r.hour, power: r.power })),
+    () => (power.data?.data ?? []).map(r => ({
+      hour:  r.hour,
+      power: r.power == null ? null : r.power,
+    })),
     [power.data],
+  )
+  const powerHasData = useMemo(
+    () => powerSeries.some(p => p.power != null),
+    [powerSeries],
   )
   const dailySeries = useMemo(
     () => (daily.data?.data ?? []).map(r => ({ label: r.label, value: r.energy })),
@@ -57,7 +68,7 @@ export function useDashboardData() {
   return {
     kpis,
     kpiState:   { loading: kpi.loading, error: kpi.error },
-    power:      { data: powerSeries, loading: power.loading, error: power.error },
+    power:      { data: powerSeries, hasData: powerHasData, loading: power.loading, error: power.error },
     daily:      { data: dailySeries, loading: daily.loading, error: daily.error },
     irradiance: { data: irrSeries,   loading: irr.loading,   error: irr.error   },
     invTemps:   {

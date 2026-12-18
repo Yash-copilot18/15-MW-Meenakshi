@@ -112,7 +112,7 @@ export default function Dashboard() {
           title="⚡ Power Generation Trend (MW)"
           loading={power.loading}
           error={power.error}
-          isEmpty={!power.data.length}
+          isEmpty={!power.hasData}
         >
           <PowerTrendChart data={power.data} />
         </ChartCard>

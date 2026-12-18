@@ -24,10 +24,24 @@ const TOOLTIP_STYLE = {
 
 const CustomTooltip = ({ active, payload, label, unit = '' }) => {
   if (!active || !payload?.length) return null
+  // A null value means the archive holds no reading for this point. Say so,
+  // rather than printing "null MW" or a 0 that was never measured. Recharts
+  // usually drops a null point from the payload before this runs, so the
+  // hover over a gap shows nothing at all; this is the guard for when it
+  // does not, so a gap can never be dressed up as a measurement.
+  const known = payload.filter(p => p && p.value != null)
+  if (!known.length) {
+    return (
+      <div style={TOOLTIP_STYLE} className="px-3 py-2">
+        <p className="text-ge-text3 text-[10px] mb-1">{label}</p>
+        <p className="text-ge-text3 text-[10px]">No reading</p>
+      </div>
+    )
+  }
   return (
     <div style={TOOLTIP_STYLE} className="px-3 py-2">
       <p className="text-ge-text3 text-[10px] mb-1">{label}</p>
-      {payload.map((p, i) => (
+      {known.map((p, i) => (
         <p key={i} style={{ color: p.color }} className="text-xs">
           {p.name}: <strong>{typeof p.value === 'number' ? p.value.toLocaleString() : p.value}{unit}</strong>
         </p>
@@ -37,10 +51,38 @@ const CustomTooltip = ({ active, payload, label, unit = '' }) => {
 }
 
 // ── Power Trend Line Chart ────────────────────────────────────────────────────
+//
+// The backend hands this the whole generating day, 05:30 to 19:00 plant-local
+// time, one point every half hour, with `power: null` wherever the archive has
+// no reading. So the axis is the same width whatever the plant did, and the
+// client can read the time of day straight off it.
+//
+// Labelling every other point - 05:30, 06:30 … 18:30 - is as many ticks as fit
+// without them colliding, but on an even number of points that drops the last
+// one, leaving the axis to read as though the day ended at 18:30. Appending
+// 19:00 to that list does not work either: it lands half a slot after 18:30
+// and the two labels print on top of each other.
+//
+// So the closing time takes that last tick instead of sitting beside it. The
+// axis reads 05:30 … 17:30, 19:00: both ends of the generating day are named,
+// which is what was asked for, at the cost of one wider gap at the right.
+//
+// `connectNulls` is left off on purpose - a missing half hour breaks the line
+// rather than being drawn across, because a straight segment over a gap is a
+// claim about power that was never measured.
 export function PowerTrendChart({ data }) {
+  const ticks = React.useMemo(() => {
+    const t = (data || []).filter((_, i) => i % 2 === 0).map(d => d.hour)
+    const last = data?.[data.length - 1]?.hour
+    if (last && !t.includes(last)) t[t.length - 1] = last
+    return t
+  }, [data])
+
   return (
     <ResponsiveContainer width="100%" height="100%">
-      <AreaChart data={data} margin={{ top: 4, right: 8, left: -16, bottom: 0 }}>
+      {/* right margin leaves room for the 19:00 tick, which would otherwise be
+          clipped to "19:0" at the edge of the plotting area. */}
+      <AreaChart data={data} margin={{ top: 4, right: 18, left: -16, bottom: 0 }}>
         <defs>
           <linearGradient id="powerGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="5%"  stopColor={C.blue} stopOpacity={0.25} />
@@ -48,7 +90,8 @@ export function PowerTrendChart({ data }) {
           </linearGradient>
         </defs>
         <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
-        <XAxis dataKey="hour" tick={{ fill: C.text3, fontSize: 10 }} axisLine={false} tickLine={false} />
+        <XAxis dataKey="hour" tick={{ fill: C.text3, fontSize: 10 }} axisLine={false} tickLine={false}
+               ticks={ticks} interval={0} minTickGap={0} />
         <YAxis tick={{ fill: C.text3, fontSize: 10 }} axisLine={false} tickLine={false}
                tickFormatter={v => `${v}MW`} />
         <Tooltip content={<CustomTooltip unit=" MW" />} />

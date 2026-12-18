@@ -218,43 +218,88 @@ def _fallback_kpis():
 
 
 # ── Power trend ───────────────────────────────────────────────────────────────
-@router.get("/power-trend", summary="Hourly power and irradiance for a day")
+#
+# The generating day, in plant-local time. Generation at Sivagangai starts a
+# little after first light and is over before 19:00, so the chart draws that
+# window and nothing else: a solar curve plotted across a full 24 hours is
+# mostly flat zero, and the shape that matters is squeezed into the middle.
+#
+# These are clock bounds for the axis, not a filter on what the plant reported.
+# A reading outside them would still be real, and the archive is not edited to
+# remove it - it is simply off the left or right edge of this one chart.
+TREND_START_MIN = 5 * 60 + 30     # 05:30
+TREND_END_MIN   = 19 * 60         # 19:00
+TREND_STEP_MIN  = 30              # one point every half hour
+
+
+@router.get("/power-trend", summary="Half-hourly power and irradiance for a day")
 def get_power_trend(
     date_: Optional[str] = Query(default=None, alias="date", description="YYYY-MM-DD"),
     db: Session = Depends(get_db),
 ):
-    """Hourly averages for one day.
+    """Half-hourly averages for one day, 05:30 to 19:00 plant-local time.
 
     The day defaults to the latest the telemetry actually holds, not the wall
     clock, so the chart is never blank just because the archive stops yesterday.
-    """
-    try:
-        rows = db.execute(text(f"""
-            DECLARE @d DATE = COALESCE(TRY_CONVERT(DATE, :d),
-                (SELECT CAST(MAX(TimeCol) AS DATE) FROM [{site.TREND_TABLE}]));
-            SELECT DATEADD(HOUR, DATEDIFF(HOUR, 0, TimeCol), 0) AS hour_ts,
-                   AVG(CAST([{site.TREND_POWER}] AS FLOAT)) AS avg_kw,
-                   MAX(CAST([{site.TREND_POWER}] AS FLOAT)) AS max_kw,
-                   AVG(CAST([{site.TREND_GHI}]   AS FLOAT)) AS ghi
-            FROM [{site.TREND_TABLE}]
-            WHERE CAST(TimeCol AS DATE) = @d
-            GROUP BY DATEADD(HOUR, DATEDIFF(HOUR, 0, TimeCol), 0)
-            ORDER BY hour_ts
-        """), {"d": date_}).fetchall()
 
-        return {
-            "date": rows[0][0].strftime("%Y-%m-%d") if rows and rows[0][0] else date_,
-            "data": [
-                {
-                    "hour":       r[0].strftime("%H:00") if r[0] else "00:00",
-                    "power":      round(_f(r[1]) / 1000.0, 3),
-                    "max_power":  round(_f(r[2]) / 1000.0, 3),
-                    "grid_power": round(_f(r[1]) / 1000.0, 3),
-                    "ghi":        round(_f(r[3]), 1),
-                }
-                for r in rows
-            ],
-        }
+    Time is read from `LocalCol`, not `TimeCol`. `TimeCol` is UTC: on
+    2026-12-01 it runs 00:00 to 04:59 for readings that `LocalCol` stamps
+    05:30 to 10:29. Plotted against `TimeCol` the chart put the plant's
+    sunrise at midnight and its peak at 4 a.m., which is what the client saw.
+
+    Every half-hour slot in the window is returned, in order. A slot the
+    archive has no reading for carries `power: null` - never 0.0, which would
+    draw a plant sitting idle at a time when nothing is actually known.
+    """
+    def _slots():
+        m = TREND_START_MIN
+        while m <= TREND_END_MIN:
+            yield m
+            m += TREND_STEP_MIN
+
+    try:
+        # Which day the chart is for, settled first so the label below and the
+        # rows below are certain to be the same day.
+        day = db.execute(text(f"""
+            SELECT CONVERT(VARCHAR(10), COALESCE(TRY_CONVERT(DATE, :d),
+                (SELECT CAST(MAX(LocalCol) AS DATE) FROM [{site.TREND_TABLE}])), 23)
+        """), {"d": date_}).scalar()
+
+        rows = db.execute(text(f"""
+            DECLARE @d DATE = TRY_CONVERT(DATE, :d);
+            SELECT DATEDIFF(MINUTE, CAST(@d AS DATETIME), LocalCol)
+                     / {TREND_STEP_MIN} * {TREND_STEP_MIN}      AS slot_min,
+                   AVG(CAST([{site.TREND_POWER}] AS FLOAT))     AS avg_kw,
+                   MAX(CAST([{site.TREND_POWER}] AS FLOAT))     AS max_kw,
+                   AVG(CAST([{site.TREND_GHI}]   AS FLOAT))     AS ghi
+            FROM [{site.TREND_TABLE}] WITH (NOLOCK)
+            WHERE CAST(LocalCol AS DATE) = @d
+            GROUP BY DATEDIFF(MINUTE, CAST(@d AS DATETIME), LocalCol)
+                       / {TREND_STEP_MIN} * {TREND_STEP_MIN}
+            ORDER BY slot_min
+        """), {"d": day}).fetchall()
+
+        by_slot = {int(r[0]): r for r in rows if r[0] is not None}
+
+        out = []
+        for m in _slots():
+            r = by_slot.get(m)
+            label = f"{m // 60:02d}:{m % 60:02d}"
+            if r is None:
+                # No reading in this half hour. Null, so the line breaks here
+                # rather than dropping to the floor and back.
+                out.append({"hour": label, "power": None, "max_power": None,
+                            "grid_power": None, "ghi": None})
+                continue
+            out.append({
+                "hour":       label,
+                "power":      round(_f(r[1]) / 1000.0, 3),
+                "max_power":  round(_f(r[2]) / 1000.0, 3),
+                "grid_power": round(_f(r[1]) / 1000.0, 3),
+                "ghi":        round(_f(r[3]), 1),
+            })
+
+        return {"date": day, "data": out}
     except Exception as e:
         logger.error("Power trend error: %s", e, exc_info=True)
         return {"date": date_, "data": []}
