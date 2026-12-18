@@ -35,13 +35,6 @@ function safeArr(v) {
   return []
 }
 
-/** '2026-10-22T09:20' -> '22/10/2026' */
-function fmtDMY(val) {
-  if (!val) return '—'
-  const [y, m, d] = String(val).slice(0, 10).split('-')
-  return d && m && y ? `${d}/${m}/${y}` : String(val)
-}
-
 function fmtTimestamp(val) {
   if (!val) return '—'
   const s = String(val).replace('T', ' ').slice(0, 19)
@@ -736,8 +729,10 @@ export default function Reports() {
   const [eqType,        setEqType]        = useState('')
   const [selectedEqIds, setSelectedEqIds] = useState(new Set())
   const [selected,      setSelected]      = useState(new Set())
-  // Opened on the archive's own window, fetched below. Empty until it arrives,
-  // so the page never shows a date range that is simply wrong.
+  // Empty, and left that way: the user picks both dates. They used to be
+  // seeded with the archive's first and last day, which meant every report
+  // defaulted to the whole 40-day history and an export could run against a
+  // range nobody chose.
   const [fromDate,      setFromDate]      = useState('')
   const [toDate,        setToDate]        = useState('')
   const [dataRange,     setDataRange]     = useState(null)
@@ -746,18 +741,17 @@ export default function Reports() {
   const [page,          setPage]          = useState(1)
   const [search,        setSearch]        = useState('')
 
-  // The historian's real first and last timestamp. Drives both the banner and
-  // the initial From/To, so a new site needs no edit here.
+  // The historian's real first and last timestamp. It bounds the two date
+  // pickers (min/max) and nothing else - it does not fill them in. Read from
+  // the archive, so a new site needs no edit here.
   useEffect(() => {
     let cancelled = false
     fetchDataRange()
       .then(r => {
         if (cancelled || !r?.from || !r?.to) return
         setDataRange(r)
-        setFromDate(prev => prev || atDayStart(r.from))
-        setToDate(prev => prev || atDayEnd(r.to))
       })
-      .catch(() => { /* the banner just stays hidden */ })
+      .catch(() => { /* the pickers just open unbounded */ })
     return () => { cancelled = true }
   }, [])
 
@@ -1045,6 +1039,11 @@ export default function Reports() {
     if (!eqType)                  return showToast('Select Equipment Type')
     if (selectedEqIds.size === 0) return showToast('Select Equipment Identifier')
     if (selected.size < 1)        return showToast('Select at least one tag')
+    // From/To open empty now, so a missing date is an ordinary state to be in,
+    // not a bug. Stop here rather than sending the backend a blank range.
+    if (!fromDate || !toDate)     return showToast('Pick a From Date and a To Date')
+    if (dayPart(fromDate) > dayPart(toDate))
+      return showToast('From Date is after To Date')
     // Guard against blank identifiers slipping into the payload (backend rejects
     // an empty/space equipment_id with a 400).
     const ids = [...selectedEqIds].filter(id => id && String(id).trim())
@@ -1072,7 +1071,7 @@ export default function Reports() {
       setLoadingData(false)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eqType, selectedEqIds, selected, buildPayload, showToast])
+  }, [eqType, selectedEqIds, selected, fromDate, toDate, buildPayload, showToast])
 
   // ── Save the current configuration as a Preconfigured report ─────────────────
   // A default name for the Save prompt: report type + timestamp, so a user can
@@ -1293,6 +1292,8 @@ export default function Reports() {
   const handleExportCSV = async () => {
     if (!eqType || selectedEqIds.size === 0) return showToast('Select equipment first')
     if (selected.size === 0) return showToast('Select at least one tag')
+    if (!fromDate || !toDate) return showToast('Pick a From Date and a To Date')
+    if (dayPart(fromDate) > dayPart(toDate)) return showToast('From Date is after To Date')
     setLoadingExport(true); setExportLabel('CSV')
     try {
       const info = await exportReportCSVStored(buildPayload(1, 10000))
@@ -1318,6 +1319,8 @@ export default function Reports() {
   const handleExportExcel = async () => {
     if (!eqType || selectedEqIds.size === 0) return showToast('Select equipment first')
     if (selected.size === 0) return showToast('Select at least one tag')
+    if (!fromDate || !toDate) return showToast('Pick a From Date and a To Date')
+    if (dayPart(fromDate) > dayPart(toDate)) return showToast('From Date is after To Date')
     setLoadingExport(true); setExportLabel('Excel')
     const t0 = performance.now()
     try {
@@ -1570,20 +1573,25 @@ export default function Reports() {
       {/* Date & Time */}
       <div className="card mb-3">
         <div className="card-title">Date &amp; Time Configuration</div>
-        {dataRange && (
-          <div className="mb-2 px-1 text-[11px] text-ge-accent font-mono">
-            📅 Data available: {fmtDMY(dataRange.from)} → {fmtDMY(dataRange.to)}
-          </div>
-        )}
+        {/* From and To open empty and stay empty until the user picks a day.
+            The archive's own window is still fetched, but it is spent on the
+            pickers' min/max rather than on a banner: instead of being told
+            which days exist, the user simply cannot choose a day that does
+            not. Nothing here filters or alters the archive - it only bounds
+            what this form will ask for. */}
         <FormRow>
           <FormGroup label="From Date">
             <input type="date" className="form-control"
               value={dayPart(fromDate)}
+              min={dayPart(atDayStart(dataRange?.from)) || undefined}
+              max={dayPart(atDayStart(dataRange?.to))   || undefined}
               onChange={e => setFromDate(atDayStart(e.target.value))} />
           </FormGroup>
           <FormGroup label="To Date">
             <input type="date" className="form-control"
               value={dayPart(toDate)}
+              min={dayPart(atDayStart(dataRange?.from)) || undefined}
+              max={dayPart(atDayStart(dataRange?.to))   || undefined}
               onChange={e => setToDate(atDayEnd(e.target.value))} />
           </FormGroup>
           <FormGroup label="Time Interval">
