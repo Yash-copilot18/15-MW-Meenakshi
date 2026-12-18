@@ -192,6 +192,19 @@ def make_formats(wb) -> Dict:
     }
 
 
+def _under_table_line(ws, row: int, last_col: int, text: str, cell_fmt) -> None:
+    """The closing stamp, merged across the table's own width.
+
+    Written into column A alone it overflowed into the neighbouring cells, so
+    on a narrow first column it broke mid-phrase across the gridline.
+    merge_range refuses a single cell, hence the fallback.
+    """
+    if last_col > 0:
+        ws.merge_range(row, 0, row, last_col, text, cell_fmt)
+    else:
+        ws.write(row, 0, text, cell_fmt)
+
+
 def as_datetime(val):
     """A real datetime, or None when the value is not one.
 
@@ -767,7 +780,7 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
     if not rows:
         ws.write(HDR + 1, 0, nodata_message, fmt["nodata"])
         if under_table:
-            ws.write(HDR + 3, 0, under_table, fmt["under_table"])
+            _under_table_line(ws, HDR + 3, last_col, under_table, fmt["under_table"])
         if wide_print_layout:
             _apply_wide_print_layout(ws, HDR, HDR + 1, last_col, sheet_name)
         return
@@ -795,7 +808,7 @@ def write_report_sheet(wb, fmt, sheet_name: str, header: dict,
 
     # One blank row, then the note - never adjoining the data.
     if under_table:
-        ws.write(r + 1, 0, under_table, fmt["under_table"])
+        _under_table_line(ws, r + 1, last_col, under_table, fmt["under_table"])
 
     if wide_print_layout:
         _apply_wide_print_layout(ws, HDR, r, last_col, sheet_name)

@@ -72,10 +72,28 @@ def _value(ws, row: int, col: int, mwh: Optional[float], suspect: bool,
 
 
 def _footnote(ws, row: int, fmt: Dict, suspects: int, span: int) -> int:
-    """The stamp the other reports close with, in IST and DD-MM-YYYY."""
+    """The stamp the other reports close with, in IST and DD-MM-YYYY.
+
+    Merged across the table, like the title band above it and the "archived"
+    line beside it. Written into column A alone the text simply overflowed, so
+    it ran across the A/B gridline and broke mid-phrase - "Generated Date &"
+    in one cell and "Time: ..." apparently in the next.
+    """
     row += 1
-    ws.write(row, 0, workbook_layouts.generated_line(), fmt["under_table"])
+    _merged_line(ws, row, span, workbook_layouts.generated_line(), fmt["under_table"])
     return row
+
+
+def _merged_line(ws, row: int, span: int, text: str, cell_fmt) -> None:
+    """One line of text across `span` columns.
+
+    merge_range refuses a single cell, so a one-column table falls back to a
+    plain write - which needs no merge to look right anyway.
+    """
+    if span > 1:
+        ws.merge_range(row, 0, row, span - 1, text, cell_fmt)
+    else:
+        ws.write(row, 0, text, cell_fmt)
 
 
 def _header(wb, ws, fmt, px: List[int], *, title: str,
@@ -443,12 +461,15 @@ def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
     # The period column stays put while the parameters scroll past it.
     ws.freeze_panes(first_data, 1)
 
+    # Both closing lines span the same width, so they stack flush under the
+    # table instead of one being merged and the other overflowing across the
+    # A/B gridline.
+    note_span = min(len(cols), 8) + 1
     row += 1
-    ws.merge_range(row, 0, row, min(len(cols), 8),
-                   f"{body['archived']} period(s) archived.", fmt["foot"])
+    _merged_line(ws, row, note_span, f"{body['archived']} period(s) archived.", fmt["foot"])
     ws.set_row(row, 16)
     row += 2
-    ws.write(row, 0, workbook_layouts.generated_line(), fmt["under_table"])
+    _merged_line(ws, row, note_span, workbook_layouts.generated_line(), fmt["under_table"])
 
     wb.close()
     return f"{kind}_Sheet_{body['from']}.xlsx", buf.getvalue()
