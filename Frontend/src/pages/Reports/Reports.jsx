@@ -1,6 +1,6 @@
 // src/pages/Reports/Reports.jsx
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { useNavigate, useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import {
   PageHeader, FormRow, FormGroup, Skeleton, Spinner, PromptDialog,
 } from '../../components/Common'
@@ -718,7 +718,6 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
 
 // ── Main Page ──────────────────────────────────────────────────────────────────
 export default function Reports() {
-  const navigate           = useNavigate()
   const location           = useLocation()
   const { showToast, registerRefresh, setReportDateRange } = useApp()
 
@@ -1618,10 +1617,12 @@ export default function Reports() {
             }
           </button>
 
-          <button className="btn btn-outline btn-sm"
-            onClick={() => navigate('/scheduled')}>
-            ⏱ Scheduled Tasks
-          </button>
+          {/* The "Scheduled Tasks" button that stood here is gone. It
+              navigated to /scheduled, and there is no such route - the
+              Preconfigured Reports page was removed from this build - so the
+              catch-all sent the user to the Dashboard instead. A control that
+              silently leaves the page you are working on is worse than no
+              control. */}
 
           <ExportBtn onClick={handleExportCSV}   icon="📊" label="CSV"   />
 
