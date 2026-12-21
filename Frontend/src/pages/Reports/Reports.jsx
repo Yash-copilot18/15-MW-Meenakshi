@@ -24,7 +24,6 @@ import {
   exportReportCSVStored,
   createSavedReport,
   fetchSavedReportCapacity,
-  fetchDataRange,
 } from '../../services/api'
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -735,25 +734,15 @@ export default function Reports() {
   // range nobody chose.
   const [fromDate,      setFromDate]      = useState('')
   const [toDate,        setToDate]        = useState('')
-  const [dataRange,     setDataRange]     = useState(null)
   const [interval,      setInterval]      = useState('hourly')
   const [agg,           setAgg]           = useState(DEFAULT_AGG)
   const [page,          setPage]          = useState(1)
   const [search,        setSearch]        = useState('')
 
-  // The historian's real first and last timestamp. It bounds the two date
-  // pickers (min/max) and nothing else - it does not fill them in. Read from
-  // the archive, so a new site needs no edit here.
-  useEffect(() => {
-    let cancelled = false
-    fetchDataRange()
-      .then(r => {
-        if (cancelled || !r?.from || !r?.to) return
-        setDataRange(r)
-      })
-      .catch(() => { /* the pickers just open unbounded */ })
-    return () => { cancelled = true }
-  }, [])
+  // The archive's first and last timestamp used to be fetched here, first to
+  // seed the two dates and then to bound them. It does neither now - the user
+  // picks both, unbounded - so the request is gone too rather than being made
+  // on every page load for a value nothing reads.
 
   const [loadingTypes,  setLoadingTypes]  = useState(true)
   const [loadingEqList, setLoadingEqList] = useState(false)
@@ -1574,24 +1563,22 @@ export default function Reports() {
       <div className="card mb-3">
         <div className="card-title">Date &amp; Time Configuration</div>
         {/* From and To open empty and stay empty until the user picks a day.
-            The archive's own window is still fetched, but it is spent on the
-            pickers' min/max rather than on a banner: instead of being told
-            which days exist, the user simply cannot choose a day that does
-            not. Nothing here filters or alters the archive - it only bounds
-            what this form will ask for. */}
+            Any day can be picked. They were briefly bounded to the archive's
+            own first and last timestamp, which sounded reasonable and was not:
+            the archive currently ends on 01-12-2026, so the calendar greyed
+            out every later day and nobody could open a report on this month
+            at all. The plant's last reading is not a limit on what someone is
+            allowed to ask for - a range that runs past it simply has no rows
+            at the end, which the report already says plainly. */}
         <FormRow>
           <FormGroup label="From Date">
             <input type="date" className="form-control"
               value={dayPart(fromDate)}
-              min={dayPart(atDayStart(dataRange?.from)) || undefined}
-              max={dayPart(atDayStart(dataRange?.to))   || undefined}
               onChange={e => setFromDate(atDayStart(e.target.value))} />
           </FormGroup>
           <FormGroup label="To Date">
             <input type="date" className="form-control"
               value={dayPart(toDate)}
-              min={dayPart(atDayStart(dataRange?.from)) || undefined}
-              max={dayPart(atDayStart(dataRange?.to))   || undefined}
               onChange={e => setToDate(atDayEnd(e.target.value))} />
           </FormGroup>
           <FormGroup label="Time Interval">
