@@ -69,12 +69,12 @@ _XLSX_COMPRESSLEVEL = 2
 def _install_fast_zip(level: int = _XLSX_COMPRESSLEVEL) -> None:
     import xlsxwriter.workbook as _wbmod
     from zipfile import ZipInfo as _ZipInfo
-    if getattr(_wbmod.ZipFile, "_kalyon_fast", False):
+    if getattr(_wbmod.ZipFile, "_fast_zip_installed", False):
         return                                   # already installed in this process
     _Base = _wbmod.ZipFile
 
     class _FastZipFile(_Base):
-        _kalyon_fast = True
+        _fast_zip_installed = True
 
         def __init__(self, *args, **kwargs):
             # Disk path: XlsxWriter adds members with ZipFile.write(), which honours

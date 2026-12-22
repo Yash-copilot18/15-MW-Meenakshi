@@ -15,7 +15,7 @@
 // Storage layout (one JSON array under a single key):
 //   [{ id, name, createdAt, updatedAt, config: {...} }, …]
 
-const STORAGE_KEY = 'kalyon.preconfigured.templates.v1'
+const STORAGE_KEY = 'reports.preconfigured.templates.v1'
 
 // Bump if the saved `config` shape ever changes in a breaking way.
 export const TEMPLATE_VERSION = 1

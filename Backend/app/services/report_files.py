@@ -122,7 +122,7 @@ def build_excel_bytes(columns, rows, sheet_title: str = "Report", title: str | N
     # ── Title row ──────────────────────────────────────────────────────────
     # Bold 16pt black, left-aligned, no fill and no merged cells — the text simply
     # overflows the empty cells beside it.
-    tcell = ws.cell(row=1, column=1, value=title or "Kalyon Solar Monitoring — Report")
+    tcell = ws.cell(row=1, column=1, value=title or "Report Automation — Report")
     tcell.font = Font(color=BLACK, size=16, bold=True, name="Calibri")
     tcell.alignment = Alignment(horizontal="left", vertical="center")
     ws.row_dimensions[1].height = 24

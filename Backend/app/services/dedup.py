@@ -7,7 +7,7 @@ Why this exists
 The SCADA historian occasionally retransmits a poll. The copy is written 10-40 ms
 after the original and carries its own clock stamp, so the two rows are NOT equal
 on `TimeCol` and nothing in the table marks either as a repeat. Measured on the
-Kalyon archive (104 days): 7,034 of 154,564 PPC rows are such copies - 4.55% -
+reference-plant archive (104 days): 7,034 of 154,564 PPC rows are such copies - 4.55% -
 and the same 7,034 timestamps repeat in every one of the 24 inverter tables,
 which is what shows it to be a historian-side event rather than a device fault.
 
