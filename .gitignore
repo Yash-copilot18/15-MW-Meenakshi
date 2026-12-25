@@ -18,3 +18,7 @@ reports/
 
 # Runtime logs from host.ps1.
 logs/
+
+# Generated report workbooks, staged for sending. Real plant generation
+# figures: output, not source, and this repository is public.
+to-send/
