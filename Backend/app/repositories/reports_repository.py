@@ -28,7 +28,7 @@ _INTERVAL_STEP_MIN = {
 # right after the schema cache is loaded.
 #
 # Shape, unchanged from the other sites so the report layer is the same code:
-#     {equipment_type: {"tables": [...], "time_col": "TimeCol",
+#     {equipment_type: {"tables": [...], "time_col": "LocalCol",
 #                       "tags": {TAG: {"unit": ..., "label": ...}}}}
 
 EQUIPMENT_REGISTRY: Dict[str, dict] = {}
@@ -62,15 +62,15 @@ def _safe_name(name: str) -> bool:
 
 def _build_interval_expr(interval: str) -> str:
     mapping = {
-        "1min":    "DATEADD(MINUTE, DATEDIFF(MINUTE,  0, TimeCol),     0)",
-        "5min":    "DATEADD(MINUTE, DATEDIFF(MINUTE,  0, TimeCol)/5*5,   0)",
-        "15min":   "DATEADD(MINUTE, DATEDIFF(MINUTE,  0, TimeCol)/15*15, 0)",
-        "30min":   "DATEADD(MINUTE, DATEDIFF(MINUTE,  0, TimeCol)/30*30, 0)",
-        "hourly":  "DATEADD(HOUR,   DATEDIFF(HOUR,    0, TimeCol),     0)",
-        "daily":   "DATEADD(DAY,    DATEDIFF(DAY,     0, TimeCol),     0)",
-        "monthly": "DATEADD(MONTH,  DATEDIFF(MONTH,   0, TimeCol),     0)",
+        "1min":    "DATEADD(MINUTE, DATEDIFF(MINUTE,  0, LocalCol),     0)",
+        "5min":    "DATEADD(MINUTE, DATEDIFF(MINUTE,  0, LocalCol)/5*5,   0)",
+        "15min":   "DATEADD(MINUTE, DATEDIFF(MINUTE,  0, LocalCol)/15*15, 0)",
+        "30min":   "DATEADD(MINUTE, DATEDIFF(MINUTE,  0, LocalCol)/30*30, 0)",
+        "hourly":  "DATEADD(HOUR,   DATEDIFF(HOUR,    0, LocalCol),     0)",
+        "daily":   "DATEADD(DAY,    DATEDIFF(DAY,     0, LocalCol),     0)",
+        "monthly": "DATEADD(MONTH,  DATEDIFF(MONTH,   0, LocalCol),     0)",
     }
-    return mapping.get(interval, "TimeCol")
+    return mapping.get(interval, "LocalCol")
 
 
 def _build_agg_expr(col: str, fn: str, data_type: str = "float") -> str:
@@ -182,7 +182,7 @@ class ReportsRepository:
 
         # Columns come from the in-memory schema cache (no per-request query).
         # `get_data_columns` already drops the system/metadata columns
-        # (TimeCol, MSecCol, LocalCol, UserCol, ReasonCol) and preserves SQL order.
+        # (LocalCol, MSecCol, LocalCol, UserCol, ReasonCol) and preserves SQL order.
         db_cols = schema_cache.get_data_columns(db, table)
 
         # Return EVERY telemetry column in SQL order — never a curated subset.
@@ -274,7 +274,7 @@ class ReportsRepository:
         """
         if not _safe_name(table):
             raise HTTPException(400, detail=f"Invalid table: {table!r}")
-        row = db.execute(text(f"SELECT MIN(TimeCol), MAX(TimeCol) FROM [{table}]")).first()
+        row = db.execute(text(f"SELECT MIN(LocalCol), MAX(LocalCol) FROM [{table}]")).first()
         return (row[0], row[1]) if row else (None, None)
 
     @staticmethod
@@ -291,7 +291,7 @@ class ReportsRepository:
             raise HTTPException(400, detail=f"Invalid table: {table!r}")
         params = {"from_dt": from_datetime, "to_dt": to_datetime}
         col_types = schema_cache.get_columns(db, table) or {}
-        rng = "TimeCol BETWEEN :from_dt AND :to_dt"
+        rng = "LocalCol BETWEEN :from_dt AND :to_dt"
         if intervals.is_instant(interval):
             # Counts the records the instant page will actually return, which is
             # one per (device, tag, second) - not the raw row count, which on a
@@ -406,10 +406,10 @@ class ReportsRepository:
 
         t_query0 = time.perf_counter()
 
-        rng = "TimeCol BETWEEN :from_dt AND :to_dt"
+        rng = "LocalCol BETWEEN :from_dt AND :to_dt"
 
         if intervals.is_instant(interval):  # instant SCADA data, no aggregation
-            # Raw rows: only this page's rows are read (index seek on TimeCol),
+            # Raw rows: only this page's rows are read (index seek on LocalCol),
             # and only the selected columns are projected.
             #
             # Instant means "every measurement the plant recorded", not "every row
@@ -423,7 +423,7 @@ class ReportsRepository:
                 WHERE {rng}
             """), base_params).scalar() or 0) if compute_total else 0
             rows = db.execute(text(f"""
-                SELECT TimeCol, {col_select}
+                SELECT LocalCol AS TimeCol, {col_select}
                 FROM {src}
                 WHERE {rng}
                 ORDER BY {dedup.order_by()}
@@ -438,7 +438,7 @@ class ReportsRepository:
             total = (db.execute(text(f"""
                 SELECT COUNT(*) FROM (
                     SELECT {grp} AS ts FROM [{table}]
-                    WHERE TimeCol BETWEEN :from_dt AND :to_dt
+                    WHERE LocalCol BETWEEN :from_dt AND :to_dt
                     GROUP BY {grp}
                 ) x
             """), base_params).scalar() or 0) if compute_total else 0
@@ -446,7 +446,7 @@ class ReportsRepository:
             # Step 1 — fetch ONLY this page's bucket keys (no 744-column aggregation).
             bucket_rows = db.execute(text(f"""
                 SELECT {grp} AS ts FROM [{table}]
-                WHERE TimeCol BETWEEN :from_dt AND :to_dt
+                WHERE LocalCol BETWEEN :from_dt AND :to_dt
                 GROUP BY {grp} ORDER BY {grp}
                 OFFSET :offset ROWS FETCH NEXT :limit ROWS ONLY
             """), page_params).fetchall()
@@ -461,14 +461,14 @@ class ReportsRepository:
                 bucket_ts = [b[0] for b in bucket_rows]
                 step_min  = _INTERVAL_STEP_MIN.get(interval)
                 if step_min is not None:
-                    win_clause = "TimeCol >= :w_start AND TimeCol < :w_end"
+                    win_clause = "LocalCol >= :w_start AND LocalCol < :w_end"
                     win_params = {
                         "w_start": bucket_ts[0],
                         "w_end":   bucket_ts[-1] + timedelta(minutes=step_min),
                     }
                 else:
                     # monthly / irregular: few buckets, windowing unnecessary.
-                    win_clause, win_params = "TimeCol BETWEEN :from_dt AND :to_dt", base_params
+                    win_clause, win_params = "LocalCol BETWEEN :from_dt AND :to_dt", base_params
 
                 agg_parts = []
                 for t in tags:

@@ -6,7 +6,7 @@ Why this exists
 ---------------
 The SCADA historian occasionally retransmits a poll. The copy is written 10-40 ms
 after the original and carries its own clock stamp, so the two rows are NOT equal
-on `TimeCol` and nothing in the table marks either as a repeat. Measured on the
+on `LocalCol` and nothing in the table marks either as a repeat. Measured on the
 reference-plant archive (104 days): 7,034 of 154,564 PPC rows are such copies - 4.55% -
 and the same 7,034 timestamps repeat in every one of the 24 inverter tables,
 which is what shows it to be a historian-side event rather than a device fault.
@@ -86,9 +86,9 @@ _NUMERIC_TYPES = frozenset({
     "decimal", "numeric", "money", "smallmoney", "bit",
 })
 
-# TimeCol truncated to the second. Anchored at a constant date rather than 0 so
+# LocalCol truncated to the second. Anchored at a constant date rather than 0 so
 # DATEDIFF cannot overflow its int return for datetimes far from 1900.
-SECOND_KEY = "DATEADD(second, DATEDIFF(second, '2000-01-01', TimeCol), '2000-01-01')"
+SECOND_KEY = "DATEADD(second, DATEDIFF(second, '2000-01-01', LocalCol), '2000-01-01')"
 
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -150,20 +150,20 @@ def blank_score_expr(columns: Sequence[str], col_types: Dict[str, str]) -> str:
 def order_by(prefix: str = "") -> str:
     """Deterministic row order for a historian table.
 
-    `ORDER BY TimeCol` alone is not an order: 133 PPC rows share both TimeCol and
+    `ORDER BY LocalCol` alone is not an order: 133 PPC rows share both LocalCol and
     MSecCol, and with OFFSET/FETCH a non-unique sort key lets the engine show one
-    row on two consecutive pages and skip another. `TOP 1 ... ORDER BY TimeCol
+    row on two consecutive pages and skip another. `TOP 1 ... ORDER BY LocalCol
     DESC` has the same problem at the newest timestamp, where it can return a
     different row on each call.
     """
     p = f"{prefix}." if prefix else ""
-    return f"{p}TimeCol, {p}MSecCol"
+    return f"{p}LocalCol, {p}MSecCol"
 
 
 def order_by_desc(prefix: str = "") -> str:
     """As `order_by`, newest first - for the `TOP 1` live-value reads."""
     p = f"{prefix}." if prefix else ""
-    return f"{p}TimeCol DESC, {p}MSecCol DESC"
+    return f"{p}LocalCol DESC, {p}MSecCol DESC"
 
 
 def source(
@@ -177,11 +177,11 @@ def source(
     Drops in where the table name was: the result is aliased back to `[table]`,
     so the surrounding WHERE, GROUP BY and column references need no change.
 
-        FROM [PPC]  ->  FROM <source("PPC", tags, types, where="TimeCol BETWEEN ...")>
+        FROM [PPC]  ->  FROM <source("PPC", tags, types, where="LocalCol BETWEEN ...")>
 
     `where` is pushed *inside* the derived table on purpose. Without it the
     window function would rank the whole archive before the range filter applied,
-    which would undo the TimeCol index seek the paged report queries depend on -
+    which would undo the LocalCol index seek the paged report queries depend on -
     the very thing that caused the 30-second timeouts these queries were tuned to
     avoid. Pass the same predicate the outer query uses; leaving it in the outer
     query as well is harmless.
@@ -196,14 +196,14 @@ def source(
     if not wanted:
         return f"[{table}]"
 
-    inner_cols = ", ".join(f"[{c}]" for c in ["TimeCol", "MSecCol"] + wanted)
+    inner_cols = ", ".join(f"[{c}]" for c in ["LocalCol", "MSecCol"] + wanted)
     blank = blank_score_expr(wanted, col_types)
     pred = f"WHERE {where}" if where else ""
     return (
         f"(SELECT {inner_cols} FROM ("
         f"SELECT {inner_cols}, ROW_NUMBER() OVER ("
         f"PARTITION BY {SECOND_KEY} "
-        f"ORDER BY {blank} ASC, TimeCol ASC, MSecCol ASC) AS {_RN} "
+        f"ORDER BY {blank} ASC, LocalCol ASC, MSecCol ASC) AS {_RN} "
         f"FROM [{table}] {pred}) AS _d WHERE {_RN} = 1) AS [{table}]"
     )
 
@@ -224,6 +224,6 @@ def count_source(
         return f"[{table}]"
     pred = f"WHERE {where}" if where else ""
     return (
-        f"(SELECT {SECOND_KEY} AS TimeCol FROM [{table}] {pred} "
+        f"(SELECT {SECOND_KEY} AS LocalCol FROM [{table}] {pred} "
         f"GROUP BY {SECOND_KEY}) AS [{table}]"
     )

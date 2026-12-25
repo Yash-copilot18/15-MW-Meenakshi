@@ -21,7 +21,7 @@ unique_records
 duplicate_records
     source_records - unique_records: retransmitted polls.
 exact_duplicate_records
-    Rows beyond the first that share an identical `TimeCol` to the millisecond.
+    Rows beyond the first that share an identical `LocalCol` to the millisecond.
     Separated from the above because they are a different fault: a byte-identical
     re-insert rather than a re-poll a few milliseconds later.
 conflicting_groups
@@ -47,7 +47,7 @@ MAX_CONFLICT_SAMPLES = 20
 
 
 def _rng(from_dt: str, to_dt: str) -> str:
-    return f"TimeCol >= '{from_dt}' AND TimeCol <= '{to_dt}'"
+    return f"LocalCol >= '{from_dt}' AND LocalCol <= '{to_dt}'"
 
 
 def _differs(a, b) -> bool:
@@ -108,7 +108,7 @@ def for_equipment(db: Session, table: str, tags: Sequence[str],
     )).scalar() or 0
     exact = db.execute(text(
         f"SELECT ISNULL(SUM(c - 1), 0) FROM (SELECT COUNT(*) AS c FROM [{table}] "
-        f"WHERE {rng} GROUP BY TimeCol HAVING COUNT(*) > 1) AS x"
+        f"WHERE {rng} GROUP BY LocalCol HAVING COUNT(*) > 1) AS x"
     )).scalar() or 0
 
     stats["unique_records"]          = int(uniq)
@@ -143,11 +143,11 @@ def _conflicts(db: Session, table: str, tags: Sequence[str],
 
     # Only the rows that sit in a duplicated second — in this archive a handful.
     rows = db.execute(text(
-        f"SELECT {key} AS _k, TimeCol, MSecCol, {cols} FROM [{table}] "
+        f"SELECT {key} AS _k, LocalCol, MSecCol, {cols} FROM [{table}] "
         f"WHERE {rng} AND {key} IN ("
         f"  SELECT {key} FROM [{table}] WHERE {rng} "
         f"  GROUP BY {key} HAVING COUNT(*) > 1) "
-        f"ORDER BY TimeCol, MSecCol"
+        f"ORDER BY LocalCol, MSecCol"
     )).mappings().all()
     if not rows:
         return []
@@ -155,15 +155,15 @@ def _conflicts(db: Session, table: str, tags: Sequence[str],
     # The record the approved rule keeps, straight out of dedup.source() — not
     # recomputed here.
     kept = {
-        r["TimeCol"]: r
+        r["LocalCol"]: r
         for r in db.execute(text(
-            f"SELECT TimeCol, MSecCol, {cols} FROM "
+            f"SELECT LocalCol, MSecCol, {cols} FROM "
             f"{dedup.source(table, wanted, col_types, where=rng)} "
             f"WHERE {key} IN (SELECT {key} FROM [{table}] WHERE {rng} "
             f"GROUP BY {key} HAVING COUNT(*) > 1)"
         )).mappings().all()
     }
-    kept_by_second = {str(r["TimeCol"])[:19]: r for r in kept.values()}
+    kept_by_second = {str(r["LocalCol"])[:19]: r for r in kept.values()}
 
     groups: Dict[str, list] = {}
     for r in rows:
@@ -181,7 +181,7 @@ def _conflicts(db: Session, table: str, tags: Sequence[str],
                 differing.append({
                     "tag": tag,
                     "values": [
-                        {"recorded_at": str(m["TimeCol"]), "msec": m["MSecCol"], "value": m[tag]}
+                        {"recorded_at": str(m["LocalCol"]), "msec": m["MSecCol"], "value": m[tag]}
                         for m in members
                     ],
                     "retained": (keeper[tag] if keeper is not None else None),
@@ -190,7 +190,7 @@ def _conflicts(db: Session, table: str, tags: Sequence[str],
             out.append({
                 "timestamp":    second,
                 "record_count": len(members),
-                "retained_at":  str(keeper["TimeCol"]) if keeper is not None else None,
+                "retained_at":  str(keeper["LocalCol"]) if keeper is not None else None,
                 "tags":         differing,
             })
     return out

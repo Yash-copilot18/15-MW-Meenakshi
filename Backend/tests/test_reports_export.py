@@ -248,11 +248,11 @@ def test_live():
                     unresolved.append(tag)
         check("every tag has a unit or is deliberately unitless", sorted(set(unresolved)), [])
 
-        # The 2026-11-14 06:53 retransmission: one duplicate, one conflict, and the
+        # The 2026-11-14 12:23 retransmission (06:53 UTC): one duplicate, one conflict, and the
         # populated reading retained rather than the blank reconnect snapshot.
         stats = data_quality.for_equipment(
             db, "1_5MW_ACDB_MFM", ["AVERAGE_LINE_VOLTAGE"],
-            "2026-11-14 06:50:00", "2026-11-14 06:56:00")
+            "2026-11-14 12:20:00", "2026-11-14 12:26:00")
         check("duplicate counted", stats["duplicate_records"], 1)
         check("not an exact-timestamp duplicate", stats["exact_duplicate_records"], 0)
         check("conflict flagged, not discarded", stats["conflicting_groups"], 1)
@@ -896,8 +896,8 @@ def test_live():
 
         src = dedup.source("ICR1_INVERTER1", ["AC_POWER"],
                            schema_cache.get_columns(db, "ICR1_INVERTER1"),
-                           where="TimeCol BETWEEN '2026-11-13 10:00:00' AND '2026-11-13 11:00:00'")
-        mins = db.execute(_text(f"SELECT TimeCol, CAST(AC_POWER AS FLOAT) FROM {src}")).fetchall()
+                           where="LocalCol BETWEEN '2026-11-13 10:00:00' AND '2026-11-13 11:00:00'")
+        mins = db.execute(_text(f"SELECT LocalCol, CAST(AC_POWER AS FLOAT) FROM {src}")).fetchall()
         blocks = {}
         for ts, v in mins:
             if v is None:
@@ -928,16 +928,16 @@ def test_live():
         check("every 5-minute row is the average of its block", bad5, [])
 
         # Deduplication must come BEFORE the average, not only before a SUM. On
-        # 14/11 06:45-07:00 the retransmitted poll at 06:53 is a blank snapshot
+        # 14/11 12:15-12:30 local the retransmitted poll at 12:23 is a blank snapshot
         # reading 0; counting it pulled the block average down 6.7%.
-        blk = _fetch("15min", "2026-11-14 06:45:00", "2026-11-14 06:59:59")
+        blk = _fetch("15min", "2026-11-14 12:15:00", "2026-11-14 12:29:59")
         physical = db.execute(_text(
             "SELECT AVG(CAST(AC_POWER AS FLOAT)) FROM ICR1_INVERTER1 "
-            "WHERE TimeCol >= '2026-11-14 06:45:00' AND TimeCol < '2026-11-14 07:00:00'"
+            "WHERE LocalCol >= '2026-11-14 12:15:00' AND LocalCol < '2026-11-14 12:30:00'"
         )).scalar()
         dsrc = dedup.source("ICR1_INVERTER1", ["AC_POWER"],
                             schema_cache.get_columns(db, "ICR1_INVERTER1"),
-                            where="TimeCol >= '2026-11-14 06:45:00' AND TimeCol < '2026-11-14 07:00:00'")
+                            where="LocalCol >= '2026-11-14 12:15:00' AND LocalCol < '2026-11-14 12:30:00'")
         deduped = db.execute(_text(f"SELECT AVG(CAST(AC_POWER AS FLOAT)) FROM {dsrc}")).scalar()
         check("the duplicate really does move the average",
               round(float(physical), 4) != round(float(deduped), 4), True)
