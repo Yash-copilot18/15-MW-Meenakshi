@@ -34,7 +34,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 $src      = Split-Path -Parent $MyInvocation.MyCommand.Path
-$taskName = "Meenakshi15MW-Dashboard"
+# MUST match $taskName in install-service.ps1 exactly. If these drift, this
+# script stops nothing, starts nothing, and then "rolls back" a perfectly
+# good update because the server it never started did not answer.
+$taskName = "15 MW Meenakshi Dashboard"
 $stamp    = Get-Date -Format "yyyy-MM-dd_HHmmss"
 
 function Say($m)  { Write-Output ("{0}  {1}" -f (Get-Date -Format "HH:mm:ss"), $m) }
