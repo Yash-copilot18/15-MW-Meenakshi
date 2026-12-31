@@ -348,9 +348,23 @@ function drawWmsCards(doc, cards, startY) {
 // grid (8 columns on landscape) that flows cleanly onto continuation pages when the blocks
 // don't all fit, so nothing overlaps and no value is dropped. Values are display-only (the
 // caller passes the exact dashboard data). Returns the y below the grid.
-const INV_BLUE = [30, 95, 216]   // #1e5fd8 — matches the on-screen inverter boxes
+// The accent, read from the palette at export time so a PDF matches the
+// dashboard it was exported from rather than a colour frozen into this file.
+// jsPDF wants three 0-255 numbers, which is exactly how the token is stored
+// ("182 49 80"), so no parsing of rgb()/hex is needed. The fallback is the
+// crimson accent - the palette the dashboard starts in.
+function accentRGB() {
+  if (typeof document === 'undefined') return [182, 49, 80]
+  const raw = getComputedStyle(document.documentElement)
+    .getPropertyValue('--ge-accent').trim()
+  const parts = raw.split(/[\s,]+/).map(Number)
+  return parts.length === 3 && parts.every(n => Number.isFinite(n))
+    ? parts
+    : [182, 49, 80]
+}
 function drawInverterGrid(doc, blocks, startY) {
   if (!blocks?.length) return startY
+  const accent = accentRGB()
   const W = doc.internal.pageSize.getWidth()
   const contentW = W - MARGIN * 2
   const cols = Math.min(8, blocks.length)
@@ -377,7 +391,7 @@ function drawInverterGrid(doc, blocks, startY) {
     }
     const x = MARGIN + c * (boxW + gap)
 
-    doc.setFillColor(...INV_BLUE)
+    doc.setFillColor(...accent)
     doc.roundedRect(x, y, boxW, boxH, 2.5, 2.5, 'F')
 
     // Inverter name (bold, white) then the kWh value beneath it (white). Both auto-fit the

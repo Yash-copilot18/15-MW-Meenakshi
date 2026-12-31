@@ -43,7 +43,7 @@ const ChartCard = React.memo(function ChartCard({
         {loading ? (
           <Skeleton h="h-full" />
         ) : error ? (
-          <div className="h-full flex items-center justify-center text-[12px] text-red-400">
+          <div className="h-full flex items-center justify-center text-[12px] text-ge-danger">
             Failed to load data
           </div>
         ) : isEmpty ? (
@@ -163,7 +163,7 @@ function PlantClock({ state }) {
     <div className="flex items-center gap-2 px-3 py-1.5 rounded-md
                     border border-amber-400/40 bg-amber-400/10">
       <span className="inline-block w-2 h-2 rounded-full bg-amber-400" />
-      <span className="text-[11px] text-amber-300">
+      <span className="text-[11px] text-ge-warn">
         {stamp
           ? <>No new plant data for {ago}. Readings below are from {stamp}.</>
           : <>No plant data archived.</>}

@@ -10,9 +10,19 @@ const PNG_SCALE = 2.5   // 2.5× device pixels → crisp at print DPI
  * Rasterise the first <svg> inside `container` to a PNG data URL.
  * Returns { dataUrl, width, height } (CSS px) or null if there's no chart yet.
  */
-export function captureChartPng(container, { background = '#141928', scale = PNG_SCALE } = {}) {
+/** The value of a CSS custom property, as a real colour the clone can keep. */
+function token(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+  return v ? `rgb(${v})` : fallback
+}
+
+export function captureChartPng(container, { background, scale = PNG_SCALE } = {}) {
   const svg = container?.querySelector('svg')
   if (!svg) return null
+
+  // Follows the theme: the backing rect is the card the chart is sitting on, so a
+  // light-theme chart does not go into the PDF on a dark panel.
+  background = background || token('--ge-card', '#141928')
 
   const rect = svg.getBoundingClientRect()
   const w = Math.max(1, Math.round(rect.width))
@@ -23,6 +33,13 @@ export function captureChartPng(container, { background = '#141928', scale = PNG
   clone.setAttribute('width', w)
   clone.setAttribute('height', h)
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  // The chart's text labels are `fill="currentColor"` so they can follow the theme in
+  // the page (see chartValueLabel.jsx). Serialising lifts them out of the document and
+  // there is nothing left for that keyword to inherit from - it would resolve to black
+  // on a dark backing rect. Pin it to the colour they are actually being drawn in.
+  const ink = token('--ge-text1', '#e8eefc')
+  clone.querySelectorAll('[fill="currentColor"]').forEach(el => el.setAttribute('fill', ink))
+  clone.querySelectorAll('[stroke="currentColor"]').forEach(el => el.setAttribute('stroke', ink))
   // A solid backing rect keeps the dark theme instead of transparent PDF gaps.
   const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
   bg.setAttribute('width', w)

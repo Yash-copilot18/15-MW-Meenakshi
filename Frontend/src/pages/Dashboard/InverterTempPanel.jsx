@@ -11,13 +11,21 @@ import {
 import { Spinner, Skeleton } from '../../components/Common'
 import { useFetch } from '../../hooks/useFetch'
 import { fetchInverterTempHistory } from '../../services/api'
+import { useChartColors } from '../../utils/chartColors'
 
 // Thresholds: < 60 normal · 60–75 warning · > 75 critical.
-function tempClass(t) {
-  if (t == null) return { key: 'na', bar: '#3a4363', text: 'text-ge-text3', ring: 'border-ge-border' }
-  if (t > 75)   return { key: 'crit', bar: '#e66767', text: 'text-red-300',    ring: 'border-red-500/50' }
-  if (t >= 60)  return { key: 'warn', bar: '#e0a838', text: 'text-amber-300',  ring: 'border-amber-500/50' }
-  return { key: 'ok', bar: '#199e70', text: 'text-emerald-300', ring: 'border-emerald-500/40' }
+//
+// The bar colours come from the palette's chart tokens so they follow a
+// palette switch, but they stay SEMANTIC either way: green healthy, amber
+// warning, red critical, whatever the brand colour is. A heatsink running at
+// 78 °C has to read as a fault at a glance and must never be mistaken for a
+// shade of the accent - which is why `danger` is kept clear of the crimson
+// brand colour, and why the green palette does not tint these.
+function tempClass(t, C) {
+  if (t == null) return { key: 'na', bar: C.neutral, text: 'text-ge-text3', ring: 'border-ge-border' }
+  if (t > 75)   return { key: 'crit', bar: C.danger,  text: 'text-ge-danger',    ring: 'border-red-500/50' }
+  if (t >= 60)  return { key: 'warn', bar: C.amber,   text: 'text-ge-warn',  ring: 'border-amber-500/50' }
+  return { key: 'ok', bar: C.success, text: 'text-ge-success', ring: 'border-emerald-500/40' }
 }
 const fmt1 = v => (v == null || isNaN(v) ? '—' : Number(v).toFixed(1))
 const pad = n => String(n).padStart(2, '0')
@@ -37,6 +45,7 @@ const Stat = ({ label, value, unit = '°C', sub, accent }) => (
 const RANGES = [['1h', '1 Hour'], ['24h', '24 Hours'], ['7d', '7 Days']]
 
 function TempHistoryModal({ inverter, onClose }) {
+  const C = useChartColors()
   const [range, setRange] = useState('24h')
   const { data, loading, error, refetch } = useFetch(
     () => fetchInverterTempHistory(inverter.id, range), [inverter.id, range],
@@ -86,18 +95,18 @@ function TempHistoryModal({ inverter, onClose }) {
           ) : (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={series} margin={{ top: 6, right: 12, bottom: 4, left: -8 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#2c3350" />
+                <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
                 <XAxis dataKey="_t" type="number" scale="time" domain={['dataMin', 'dataMax']}
-                  tickFormatter={fmtAxis} tick={{ fill: '#8a93a8', fontSize: 10 }} stroke="#3a4363" minTickGap={40} />
-                <YAxis tick={{ fill: '#8a93a8', fontSize: 10 }} stroke="#3a4363" width={44} unit="°"
+                  tickFormatter={fmtAxis} tick={{ fill: C.text3, fontSize: 10 }} stroke="rgb(var(--ge-border))" minTickGap={40} />
+                <YAxis tick={{ fill: C.text3, fontSize: 10 }} stroke="rgb(var(--ge-border))" width={44} unit="°"
                   domain={['auto', 'auto']} />
-                <ReferenceLine y={60} stroke="#e0a838" strokeDasharray="4 4" strokeOpacity={0.6} />
-                <ReferenceLine y={75} stroke="#e66767" strokeDasharray="4 4" strokeOpacity={0.6} />
+                <ReferenceLine y={60} stroke={C.amber} strokeDasharray="4 4" strokeOpacity={0.6} />
+                <ReferenceLine y={75} stroke={C.danger} strokeDasharray="4 4" strokeOpacity={0.6} />
                 <Tooltip
-                  contentStyle={{ background: '#1a2035', border: '1px solid #2a3350', borderRadius: 6, fontSize: 11 }}
+                  contentStyle={{ background: 'rgb(var(--ge-card))', border: '1px solid rgb(var(--ge-border))', borderRadius: 6, fontSize: 11 }}
                   labelFormatter={ms => fmtFull(ms)}
                   formatter={v => [`${fmt1(v)} °C`, 'Temp']} />
-                <Line type="monotone" dataKey="temp" stroke="#3987e5" strokeWidth={2} dot={false} isAnimationActive={false} />
+                <Line type="monotone" dataKey="temp" stroke={C.primary} strokeWidth={2} dot={false} isAnimationActive={false} />
               </LineChart>
             </ResponsiveContainer>
           )}
@@ -109,6 +118,7 @@ function TempHistoryModal({ inverter, onClose }) {
 
 // ── Main panel ───────────────────────────────────────────────────────────────
 export default function InverterTempPanel({ invTemps }) {
+  const C = useChartColors()
   const { data, loading, error, refetch } = invTemps
   const [selected, setSelected] = useState(null)
 
@@ -120,9 +130,9 @@ export default function InverterTempPanel({ invTemps }) {
       <div className="card-title justify-between">
         <span>🌡 Inverter Temperatures</span>
         <div className="flex items-center gap-3 text-[10px] font-mono text-ge-text3">
-          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: '#199e70' }} />&lt;60</span>
-          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: '#e0a838' }} />60–75</span>
-          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: '#e66767' }} />&gt;75</span>
+          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: C.success }} />&lt;60</span>
+          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: C.amber }} />60–75</span>
+          <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: C.danger }} />&gt;75</span>
           {data?.timestamp && <span className="ml-1">Updated {data.timestamp}</span>}
         </div>
       </div>
@@ -143,17 +153,17 @@ export default function InverterTempPanel({ invTemps }) {
         <>
           {/* Stats */}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-3">
-            <Stat label="Min" value={fmt1(data.min)} accent="text-emerald-300" />
+            <Stat label="Min" value={fmt1(data.min)} accent="text-ge-success" />
             <Stat label="Average" value={fmt1(data.avg)} />
-            <Stat label="Max" value={fmt1(data.max)} accent="text-red-300" />
-            <Stat label="Hottest" value={fmt1(data.hottest?.temp)} sub={data.hottest?.name} accent="text-red-300" />
-            <Stat label="Coolest" value={fmt1(data.coolest?.temp)} sub={data.coolest?.name} accent="text-emerald-300" />
+            <Stat label="Max" value={fmt1(data.max)} accent="text-ge-danger" />
+            <Stat label="Hottest" value={fmt1(data.hottest?.temp)} sub={data.hottest?.name} accent="text-ge-danger" />
+            <Stat label="Coolest" value={fmt1(data.coolest?.temp)} sub={data.coolest?.name} accent="text-ge-success" />
           </div>
 
           {/* Per-inverter grid */}
           <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-8 gap-2">
             {inverters.map(inv => {
-              const c = tempClass(inv.temp)
+              const c = tempClass(inv.temp, C)
               return (
                 <button key={inv.id} onClick={() => setSelected(inv)} title={`${inv.name} — view trend`}
                   className={`bg-ge-elevated border ${c.ring} rounded-lg px-2 py-1.5 text-left hover:bg-ge-surface transition-colors`}>

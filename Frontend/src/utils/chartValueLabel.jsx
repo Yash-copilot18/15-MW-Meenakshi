@@ -14,9 +14,24 @@
 import React from 'react'
 
 // The single readable label colour for bar charts. Used for the value labels AND (so the
-// whole chart reads consistently on the dark theme) for the axis tick values and the axis
-// titles. Bright enough to be clearly legible against the dark dashboard background.
-export const CHART_LABEL_COLOR = '#e8eefc'
+// whole chart reads consistently) for the axis tick values and the axis titles.
+//
+// It follows the theme rather than sitting at one fixed brightness. It used to be a baked
+// near-white, legible on the dark card and all but invisible on the light one; with the
+// client's palette the light theme is the reference look, so a label that only works in
+// the dark is a label that is missing half the time.
+//
+// `currentColor` inherits the card's own text colour, which is `--ge-text1` in both
+// themes, so the labels carry on navy and on white alike without any chart component
+// having to know which theme is on.
+//
+// One catch, and `chartCapture.js` handles it: the PDF export serialises the chart's SVG
+// OUT of the document, where there is no inherited colour left to resolve against and
+// `currentColor` would fall back to black. That module resolves this keyword to a real
+// hex on the clone before serialising. A `var()` here could not be rescued the same way -
+// custom properties are not resolved in presentation attributes at all - which is why
+// this is `currentColor` and not `rgb(var(--ge-text1))`.
+export const CHART_LABEL_COLOR = 'currentColor'
 
 // "975,569 kWh" / "1,002.6 MWh". Large magnitudes drop the decimals (they're noise on a
 // 6–7 digit kWh total); smaller magnitudes keep up to 2 so MWh figures stay meaningful.
@@ -35,6 +50,13 @@ export function columnValueLabel({ unit = '', barCount = 12, color = CHART_LABEL
   const font = barCount <= 8 ? 12 : barCount <= 14 ? 11 : barCount <= 24 ? 10 : 9
   const Label = (props) => {
     const { x, y, width, value } = props
+    // A bar with no reading carries null, and `Number(null)` is 0 - finite, so
+    // the NaN guard below lets it through and the label prints "0 MWh" over an
+    // empty slot. On the yearly sheet that put a zero on all nine months the
+    // plant had not been commissioned for. Nothing to measure is not a
+    // measurement of nothing, so a null is left unlabelled. A real zero still
+    // gets its label.
+    if (value === null || value === undefined) return null
     const n = Number(value)
     if (!Number.isFinite(n)) return null
     const cx = x + (width || 0) / 2

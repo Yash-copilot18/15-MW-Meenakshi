@@ -43,12 +43,36 @@ function loadUserProfile() {
   return { name: 'Plant Admin', email: 'admin@trinitytouch.com', initials: 'PA' }
 }
 
+// ── Palette ──────────────────────────────────────────────────────────────────
+//
+// The dashboard's colours, as the client chose them. The values themselves
+// live in index.css, one block per palette per light/dark mode; this names
+// which block is on.
+//
+// Green is it. There is no picker: the client asked for one palette, not a
+// choice, and a control that lets an operator repaint a plant display is a
+// way for two people to describe the same screen differently.
+//
+// The crimson palette from the earlier round is still in index.css, unused.
+// To go back to it, change this one line to 'crimson' - that palette writes
+// no class, so it is what the bare `:root` / `html:not(.dark)` blocks
+// describe. Nothing else needs touching.
+const PALETTE = 'blue'
+
+// Every palette this app knows a stylesheet block for. Only used to clear the
+// class before setting it, so a change can never leave two of them fighting
+// on specificity.
+const KNOWN_PALETTES = ['crimson', 'green', 'blue']
+
 export function AppProvider({ children }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [toasts, setToasts] = useState([])
   const [modalState, setModalState] = useState({ open: false, title: '', content: null })
 
   // ── Theme ──────────────────────────────────────────────────────────────────
+  //
+  // Light or dark, which the viewer chooses and which is remembered. The
+  // palette is not a choice - see PALETTE above.
   const [theme, setTheme] = useState(
     () => localStorage.getItem('ge_theme') || 'dark'
   )
@@ -61,6 +85,16 @@ export function AppProvider({ children }) {
       document.documentElement.classList.remove('dark')
     }
   }, [theme])
+
+  // Written once, on mount. Nothing is read from storage: a palette briefly
+  // offered as a picker left `ge_palette` behind in some browsers, and a
+  // stale value there must not pin anyone to the old colours.
+  useEffect(() => {
+    const root = document.documentElement
+    KNOWN_PALETTES.forEach(id => root.classList.remove(`palette-${id}`))
+    if (PALETTE !== 'crimson') root.classList.add(`palette-${PALETTE}`)
+    localStorage.removeItem('ge_palette')
+  }, [])
 
   const toggleTheme = useCallback(() => {
     setTheme(t => (t === 'dark' ? 'light' : 'dark'))

@@ -1,43 +1,376 @@
 /* ── Theme CSS Custom Properties ──────────────────────────────────────────── */
 
-/* Dark theme (default — .dark on <html>) */
+/* The client's palette, sampled from the dashboard they sent as the reference:
+
+     navy    #1B2A49   the chrome - sidebar, header, and the dark plane the
+                       content sits on. By far the dominant colour there.
+     crimson #B63150   the one accent. Active navigation, the primary action,
+                       and the series that carries the plant's own figure.
+     grey    #AEB6C2   the companion series. Everything measured against the
+                       plant's figure is grey, never a second bright colour.
+     tan     #D6A86D   the third series and the thresholds drawn over a chart.
+     white             the card plane in the light theme.
+
+   Only the colours were taken. The reference's own data, charts and layout are
+   its own; nothing here copies them.
+
+   Two rules this palette has to keep, both carried over from before:
+   - danger and success stay red and green whatever the brand colour is. They
+     mean "fault" and "healthy" on a plant display and are read at a glance.
+     The brand crimson sits close to danger, so it is never used for a state.
+   - the shell colours below are fixed, the same in both themes, because the
+     reference's navy sidebar and header are the thing that makes it look like
+     the reference at all. */
+
+/* Sidebar and header. Fixed - these do not follow the light/dark switch. */
 :root {
-  --ge-navy:    10 14 26;
-  --ge-dark:    15 21 36;
-  --ge-card:    20 25 40;
-  --ge-surface: 26 32 53;
-  --ge-elevated: 31 38 64;
-  --ge-border:  42 51 80;
-  --ge-border2: 51 64 102;
-  --ge-accent:  0 212 170;
-  --ge-blue:    0 153 255;
-  --ge-purple:  124 58 237;
-  --ge-warn:    245 158 11;
-  --ge-danger:  239 68 68;
-  --ge-success: 16 185 129;
-  --ge-text1:   232 236 244;
-  --ge-text2:   160 174 192;
-  --ge-text3:   107 122 153;
+  --ge-shell:        22 34 58;      /* #16223A */
+  --ge-shell2:       34 52 88;      /* hover and the collapsed rail  */
+  --ge-shell-border: 48 70 114;
+  --ge-shell-text:   226 232 243;
+  --ge-shell-muted:  143 161 192;
 }
 
-/* Light theme (no .dark class on <html>) */
+/* Dark theme (default — .dark on <html>)
+
+   The planes are a LADDER, deliberately. The first cut of this palette gave the
+   page, the sidebar and the cards near-identical navies - each step was about
+   1.13:1, which is below what the eye separates across large flat areas, so the
+   whole dashboard read as one sheet of colour with some text on it.
+   The steps now are:
+
+     page    #070B15  ->  shell   1.24
+     shell   #16223A  ->  card    1.21
+     page             ->  card    1.50
+     card    #1F3052  ->  border  1.86
+
+   Page darkest, sidebar above it, cards above that, and a border bright enough
+   to draw each card's edge. That border is doing as much work as the fills: on
+   a dark theme an outline separates two planes better than a fill step does.
+
+   Raising the card plane costs chart contrast - every series now sits on a
+   lighter background - so the crimson was lifted to match. See helpers.js. */
+:root {
+  --ge-navy:    7 11 21;
+  --ge-dark:    31 48 82;
+  --ge-card:    31 48 82;
+  --ge-surface: 40 61 103;
+  --ge-elevated: 51 77 128;
+  --ge-border:  60 88 142;
+  --ge-border2: 86 119 180;
+  --ge-accent:  182 49 80;
+  --ge-blue:    182 49 80;
+  --ge-purple:  174 182 194;
+  --ge-warn:    214 168 109;
+  --ge-danger:  225 83 97;
+  --ge-success: 40 167 118;
+  --ge-text1:   233 237 245;
+  --ge-text2:   168 182 206;
+  --ge-text3:   124 142 175;
+  /* Ink on the accent, and the active nav pill. Here they are simply the
+     accent with white on it, which is what this palette already did; they
+     exist as tokens so a palette whose accent is too bright for white can
+     say so. See the green palette below. */
+  --ge-accent-ink: 255 255 255;
+  --ge-nav-active: 182 49 80;
+  --ge-nav-ink:    255 255 255;
+  /* Chart series. Not the UI accent: a chart colour has to clear 3:1 on the
+     card plane of BOTH themes, and the brand crimson does not. Measured
+     values are in utils/helpers.js, which reads these at run time. */
+  --ge-chart-primary: #d4506f;
+  --ge-chart-neutral: #828d9f;
+  --ge-chart-amber:   #b4863c;
+  --ge-chart-danger:  #e15561;
+  --ge-chart-success: #28a776;
+  --ge-chart-tick:    #7c8eaf;
+  --ge-chart-grid:    rgba(127,145,180,0.18);
+}
+
+/* Light theme (no .dark class on <html>) — white cards, as in the reference.
+   Same reasoning as the dark ladder above: the page is held a clear step below
+   the white cards so each card has an edge, rather than bleeding into the page. */
 html:not(.dark) {
-  --ge-navy:    245 247 250;
+  --ge-navy:    230 234 241;
   --ge-dark:    255 255 255;
   --ge-card:    255 255 255;
-  --ge-surface: 242 244 248;
-  --ge-elevated: 232 236 244;
-  --ge-border:  209 217 230;
-  --ge-border2: 176 189 212;
-  --ge-accent:  0 169 136;
-  --ge-blue:    0 115 204;
-  --ge-purple:  109 40 217;
-  --ge-warn:    217 119 6;
-  --ge-danger:  220 38 38;
-  --ge-success: 5 150 105;
-  --ge-text1:   26 32 53;
-  --ge-text2:   55 65 81;
-  --ge-text3:   107 114 128;
+  --ge-surface: 245 247 250;
+  --ge-elevated: 235 238 244;
+  --ge-border:  214 220 230;
+  --ge-border2: 182 192 208;
+  --ge-accent:  166 38 68;
+  --ge-blue:    166 38 68;
+  --ge-purple:  138 148 163;
+  --ge-warn:    143 101 38;                                     /* Carries text as well as fills - the
+                                        staleness banner and pill-amber -
+                                        so it clears 4.5:1 on white. The old
+                                        #B07C30 was 3.64.                  */
+  --ge-danger:  200 36 48;
+  --ge-success: 17 134 92;
+  --ge-text1:   27 42 73;
+  --ge-text2:   66 80 104;
+  --ge-text3:   114 127 150;
+  --ge-accent-ink: 255 255 255;
+  --ge-nav-active: 166 38 68;
+  --ge-nav-ink:    255 255 255;
+  --ge-chart-primary: #d4506f;
+  --ge-chart-neutral: #828d9f;
+  --ge-chart-amber:   #b4863c;
+  --ge-chart-danger:  #e15561;
+  --ge-chart-success: #28a776;
+  --ge-chart-tick:    #7c8eaf;
+  --ge-chart-grid:    rgba(127,145,180,0.18);
+}
+
+
+/* ── Palette: green — THE ONE IN USE ──────────────────────────────────────────
+
+   This is the dashboard's palette. `<html>` carries `palette-green` from
+   index.html, so it is on from the first paint, and there is no picker: the
+   client asked for one palette, not a choice.
+
+   The crimson blocks above are the earlier round, kept and unused. They are
+   what `:root` / `html:not(.dark)` describe on their own, so going back to
+   them is one line - `PALETTE` in utils/AppContext.jsx, plus the class in
+   index.html - with nothing here to undo.
+
+   `html` carries two independent classes:
+
+     .dark            light or dark MODE, which the viewer chooses
+     .palette-green   the palette, fixed
+
+   Specificity does the switching: `html.palette-green` (0,1,1) outranks
+   `:root` (0,1,0), and `html.palette-green:not(.dark)` (0,2,1) outranks
+   `html:not(.dark)` (0,1,1). No `!important` anywhere.
+
+   Sampled from the three screenshots, by pixel, not by eye:
+
+     #00141C  the chrome - header and sidebar
+     #001E2B  the page behind the cards
+     #112733  the card plane
+     #283D48  the card border
+     #00ED64  the accent: the primary button, the active nav label
+     #00A35C  the accent at rest, and the generation line on the chart
+     #002F25  the active navigation pill
+     #E5FDEF  the same pill in the light theme
+     #00684A  its label there
+     #F9FBFA  the page in the light theme
+     #889397  muted label text, both themes
+
+   TWO DELIBERATE DEPARTURES FROM THE REFERENCE, both for reasons this
+   dashboard has already had to settle once:
+
+   1. The planes are spaced further apart. The reference's own steps are
+      shell->page 1.09, page->card 1.12 and, in its light theme, page->card
+      1.04 - below what the eye separates across large flat areas, which is
+      exactly the "looks like the same colour" the crimson palette was fixed
+      for. The hues are the reference's; the shell is taken down and the card
+      lifted until the steps clear 1.20, matching the crimson ladder:
+
+        shell #000D13 -> page    1.25
+        page  #002637 -> card    1.27
+        card  #173847 -> border  1.54
+
+   2. Muted text is darkened. The reference's #889397 is 3.15:1 on its white
+      card, under the 4.5:1 a label needs. Same hue, enough darker to read.
+
+   The shell here FOLLOWS the mode - white chrome in the light theme - because
+   that is what the reference does and it is the whole character of its light
+   screenshot. The crimson palette's fixed navy chrome is unaffected. */
+
+/* ── Blue on gray ────────────────────────────────────────────────────────────
+   The palette in use. `<html>` carries `palette-blue` from index.html, so it
+   is on from the first paint.
+
+   The crimson blocks (`:root` / `html:not(.dark)`) and the green block below
+   are earlier rounds, kept and unused - going back to either is one line in
+   index.html plus `PALETTE` in utils/AppContext.jsx, with nothing here to undo.
+
+   The background is NEUTRAL gray, not a blue-tinted one. A gray that leans
+   towards the accent is the thing this dashboard has already been fixed for
+   twice: the first palette's blue-navy planes read as one surface, and the
+   cards stopped looking like cards. The planes here are off-neutral by three
+   points of blue at most - enough to stop them looking brown beside the
+   accent, not enough to compete with it.
+
+   THE PLANES ARE A LADDER, solved rather than chosen. Each step was computed
+   to clear the same contrast the green palette settled on, because below about
+   1.20 the eye stops separating two large flat areas and the card edges go:
+
+     dark   shell #08090B -> page 1.25 -> card 1.28 -> border 1.54
+     light  shell #FFFFFF -> page 1.21 -> card 1.21 -> border 1.51
+
+   EVERY PAIRING WAS MEASURED, both themes: body text and muted labels clear
+   4.5:1 on their own plane, chart marks and the accent clear 3:1, and the ink
+   on the accent clears 4.5:1. The dark accent #4C8DFF carries DARK ink, not
+   white - white on it is 2.6:1, which is why `--ge-accent-ink` exists as a
+   token rather than being hard-coded to white somewhere. */
+
+html.palette-blue {
+  --ge-shell:        8 9 11;         /* #08090B  header and sidebar    */
+  --ge-shell2:       27 28 31;       /* hover, and the collapsed rail  */
+  --ge-shell-border: 42 43 46;
+  --ge-shell-text:   242 243 245;
+  --ge-shell-muted:  166 169 174;    /* 8.45:1 on the shell            */
+
+  --ge-navy:     33 34 36;           /* #212224  the page behind cards */
+  --ge-dark:     51 52 54;
+  --ge-card:     51 52 54;           /* #333436  the card plane        */
+  --ge-surface:  60 61 64;
+  --ge-elevated: 70 71 74;
+  --ge-border:   79 80 82;           /* #4F5052                        */
+  --ge-border2:  106 107 110;
+
+  --ge-accent:     76 141 255;       /* #4C8DFF */
+  --ge-accent-ink: 11 16 23;         /* dark ink - white here is 2.6:1 */
+  --ge-nav-active: 16 36 63;         /* #10243F  the active pill       */
+  --ge-nav-ink:    121 169 255;      /* 6.64:1 on that pill            */
+
+  --ge-blue:    76 141 255;
+  --ge-purple:  142 145 150;
+  --ge-warn:    214 168 109;
+  --ge-danger:  225 83 97;           /* fault stays red whatever the brand */
+  --ge-success: 40 167 118;
+
+  --ge-text1:   242 243 245;         /* 11.22:1 on the card */
+  --ge-text2:   180 183 188;         /*  6.20:1 */
+  --ge-text3:   154 157 163;         /*  4.58:1 - the floor for a label */
+
+  --ge-chart-primary: #4c8dff;       /* 3.89:1 on the card */
+  --ge-chart-neutral: #8e9196;
+  --ge-chart-amber:   #c08b3a;
+  --ge-chart-danger:  #e15561;
+  --ge-chart-success: #28a776;
+  --ge-chart-tick:    #a6a9ae;       /* 5.29:1 - ticks are text */
+  --ge-chart-grid:    rgba(166,169,174,0.20);
+}
+
+html.palette-blue:not(.dark) {
+  --ge-shell:        255 255 255;    /* white chrome in the light theme */
+  --ge-shell2:       239 239 241;
+  --ge-shell-border: 223 224 226;
+  --ge-shell-text:   26 27 29;
+  --ge-shell-muted:  91 94 99;
+
+  --ge-navy:     232 233 235;        /* #E8E9EB  the page - a step below
+                                        the white cards, so every card keeps
+                                        an edge                            */
+  --ge-dark:     255 255 255;
+  --ge-card:     255 255 255;
+  --ge-surface:  246 246 247;
+  --ge-elevated: 239 239 241;
+  --ge-border:   209 210 212;        /* #D1D2D4 */
+  --ge-border2:  185 186 189;
+
+  --ge-accent:     29 78 216;        /* #1D4ED8 - white on it is 6.70:1 */
+  --ge-accent-ink: 255 255 255;
+  --ge-nav-active: 228 236 253;      /* #E4ECFD  the active pill */
+  --ge-nav-ink:    26 73 196;        /* 6.34:1 on that pill */
+
+  --ge-blue:    29 78 216;
+  --ge-purple:  108 111 116;
+  --ge-warn:    143 101 38;          /* carries text as well as fills, so it
+                                        has to clear 4.5:1 on white        */
+  --ge-danger:  200 36 48;
+  --ge-success: 17 134 92;
+
+  --ge-text1:   26 27 29;            /* 17.24:1 on white */
+  --ge-text2:   91 94 99;            /*  6.51:1 */
+  --ge-text3:   108 111 116;         /*  5.04:1 */
+
+  --ge-chart-primary: #1d4ed8;
+  --ge-chart-neutral: #6c6f74;
+  --ge-chart-amber:   #8f6526;
+  --ge-chart-danger:  #c82430;
+  --ge-chart-success: #11865c;
+  --ge-chart-tick:    #5b5e63;
+  --ge-chart-grid:    rgba(108,111,116,0.22);
+}
+
+html.palette-green {
+  --ge-shell:        0 13 19;        /* #000D13 */
+  --ge-shell2:       0 32 46;        /* hover, and the collapsed rail  */
+  --ge-shell-border: 28 58 71;
+  --ge-shell-text:   249 251 250;
+  --ge-shell-muted:  168 180 183;
+
+  --ge-navy:     0 38 55;            /* #002637  the page              */
+  --ge-dark:     23 56 71;
+  --ge-card:     23 56 71;           /* #173847  the card plane        */
+  --ge-surface:  30 69 86;
+  --ge-elevated: 37 82 101;
+  --ge-border:   46 85 102;          /* #2E5566                        */
+  --ge-border2:  65 112 127;
+
+  --ge-accent:     0 237 100;        /* #00ED64 */
+  --ge-accent-ink: 0 30 43;          /* dark ink - white is 1.6:1 here */
+  --ge-nav-active: 0 59 45;          /* #003B2D  the active pill       */
+  --ge-nav-ink:    0 237 100;
+
+  --ge-blue:    0 163 92;            /* the "blue" slot, kept in family */
+  --ge-purple:  124 138 142;
+  --ge-warn:    214 168 109;
+  --ge-danger:  225 83 97;           /* fault stays red whatever the brand */
+  --ge-success: 0 163 92;
+
+  --ge-text1:   249 251 250;
+  --ge-text2:   155 167 171;
+  --ge-text3:   135 149 152;
+
+  --ge-chart-primary: #00a35c;       /* the reference's own trend line */
+  --ge-chart-neutral: #7c8a8e;
+  --ge-chart-amber:   #c08b3a;
+  --ge-chart-danger:  #e15561;
+  --ge-chart-success: #28a776;
+  --ge-chart-tick:    #879598;
+  --ge-chart-grid:    rgba(124,138,142,0.22);
+}
+
+html.palette-green:not(.dark) {
+  --ge-shell:        255 255 255;    /* white chrome, as in the reference */
+  --ge-shell2:       238 242 241;
+  --ge-shell-border: 221 228 225;
+  --ge-shell-text:   0 30 43;
+  --ge-shell-muted:  92 108 112;
+
+  --ge-navy:     229 235 232;        /* #E5EBE8  the page. A step below
+                                        the white cards, so each card has an
+                                        edge - 1.21:1, the same as the crimson
+                                        light theme. The reference's own
+                                        #F9FBFA is 1.04 and the cards vanish
+                                        into it.                           */
+  --ge-dark:     255 255 255;
+  --ge-card:     255 255 255;
+  --ge-surface:  247 249 248;
+  --ge-elevated: 241 244 243;
+  --ge-border:   213 222 218;        /* #D5DEDA                        */
+  --ge-border2:  195 206 202;
+
+  --ge-accent:     0 130 74;         /* #00824A - white on it is 4.9:1 */
+  --ge-accent-ink: 255 255 255;
+  --ge-nav-active: 229 253 239;      /* #E5FDEF  the reference's pill  */
+  --ge-nav-ink:    0 104 74;         /* #00684A  its label             */
+
+  --ge-blue:    0 130 74;
+  --ge-purple:  92 108 112;
+  --ge-warn:    143 101 38;                                     /* Carries text as well as fills - the
+                                        staleness banner and pill-amber -
+                                        so it clears 4.5:1 on white. The old
+                                        #B07C30 was 3.64.                  */
+  --ge-danger:  200 36 48;
+  --ge-success: 17 134 92;
+
+  --ge-text1:   0 30 43;
+  --ge-text2:   92 108 112;          /* #5C6C70 - the reference's muted,
+                                        darkened to clear 4.5:1 on white */
+  --ge-text3:   107 121 125;
+
+  --ge-chart-primary: #00a35c;
+  --ge-chart-neutral: #7c8a8e;
+  --ge-chart-amber:   #c08b3a;
+  --ge-chart-danger:  #e15561;
+  --ge-chart-success: #28a776;
+  --ge-chart-tick:    #6b797d;
+  --ge-chart-grid:    rgba(124,138,142,0.20);
 }
 
 /* ── Tailwind Base ────────────────────────────────────────────────────────── */
@@ -61,7 +394,8 @@ html:not(.dark) {
 
 @layer components {
   .card {
-    @apply bg-ge-card border border-ge-border rounded-lg p-4;
+    @apply bg-ge-card border border-ge-border rounded-lg p-4
+           shadow-[0_1px_3px_rgba(0,0,0,0.28)];
   }
   .card-title {
     @apply text-[10px] font-semibold text-ge-text3 uppercase tracking-widest mb-3 flex items-center gap-1.5;
@@ -72,7 +406,7 @@ html:not(.dark) {
   .form-control {
     @apply w-full bg-ge-elevated border border-ge-border text-ge-text1 rounded-md px-3 py-2 text-xs
            font-sans appearance-none transition-colors duration-150
-           focus:outline-none focus:border-ge-blue;
+           focus:outline-none focus:border-ge-accent;
   }
   /* Native date inputs.
      `color-scheme` is what actually themes a date field: it tells the browser
@@ -122,16 +456,22 @@ html:not(.dark) {
            transition-all duration-150 cursor-pointer border whitespace-nowrap font-sans
            disabled:opacity-50 disabled:cursor-not-allowed;
   }
-  .btn-primary { @apply bg-ge-blue text-white border-ge-blue hover:bg-blue-500; }
-  .btn-success { @apply bg-ge-accent text-black border-ge-accent hover:bg-teal-400; }
+  /* The palette's accent is the primary action - crimson or green, whichever
+     palette is on. The ink on it is a token, not `text-white`: the green
+     accent #00ED64 is 1.6:1 against white and needs dark ink instead.
+     `btn-success` keeps its name for
+     the callers that use it, but it is the same crimson - a second bright
+     colour beside it would compete with the one accent the palette allows. */
+  .btn-primary { @apply bg-ge-accent text-ge-accentink border-ge-accent hover:brightness-110; }
+  .btn-success { @apply bg-ge-accent text-ge-accentink border-ge-accent hover:brightness-110; }
   .btn-outline  { @apply bg-transparent text-ge-text2 border-ge-border2 hover:bg-ge-elevated hover:text-ge-text1; }
   .btn-danger   { @apply bg-transparent text-ge-danger border-ge-danger hover:bg-red-950; }
   .btn-sm       { @apply px-2.5 py-1 text-[11px]; }
   .status-pill  { @apply inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium; }
   .pill-green   { @apply bg-emerald-900/40 text-emerald-400; }
-  .pill-amber   { @apply bg-amber-900/40 text-amber-400; }
-  .pill-red     { @apply bg-red-900/40 text-red-400; }
-  .pill-blue    { @apply bg-blue-900/40 text-blue-400; }
+  .pill-amber   { @apply bg-ge-warn/20 text-ge-warn; }
+  .pill-red     { @apply bg-ge-accent/20 text-ge-accent; }
+  .pill-blue    { @apply bg-ge-text3/20 text-ge-text2; }
   .data-table   { @apply w-full border-collapse text-xs; }
   /* Equal padding (px-3), equal row height (py-2 + whitespace-nowrap so a cell never
      wraps to two lines), and middle vertical-alignment so headers and values sit on the
@@ -146,7 +486,8 @@ html:not(.dark) {
   }
   .data-table tr:hover td { @apply bg-ge-elevated text-ge-text1; }
   .kpi-card {
-    @apply bg-ge-dark border border-ge-border rounded-lg p-3.5 relative overflow-hidden;
+    @apply bg-ge-card border border-ge-border rounded-lg p-3.5 relative overflow-hidden
+           shadow-[0_1px_3px_rgba(0,0,0,0.28)];
   }
   .kpi-card::before {
     content: '';
@@ -162,16 +503,21 @@ html:not(.dark) {
      the top of the Current Power and Monthly Energy cards while every other card had
      none. That rule is removed so all KPI cards share the same plain
      border/background. */
-  .kpi-green::before  { background: linear-gradient(90deg, #10b981, transparent); }
-  .kpi-amber::before  { background: linear-gradient(90deg, #f59e0b, transparent); }
-  .kpi-purple::before { background: linear-gradient(90deg, #7c3aed, transparent); }
-  .kpi-red::before    { background: linear-gradient(90deg, #ef4444, transparent); }
+  .kpi-green::before  { background: linear-gradient(90deg, rgb(var(--ge-success)), transparent); }
+  .kpi-amber::before  { background: linear-gradient(90deg, rgb(var(--ge-warn)), transparent); }
+  .kpi-purple::before { background: linear-gradient(90deg, rgb(var(--ge-purple)), transparent); }
+  .kpi-red::before    { background: linear-gradient(90deg, rgb(var(--ge-accent)), transparent); }
+  /* The navigation sits on the fixed navy shell, so it is coloured from the
+     shell tokens rather than the theme ones - it reads the same in light mode
+     and dark. The active item is a solid crimson pill, which is the single
+     most recognisable thing in the reference. */
   .nav-item {
-    @apply flex items-center gap-2.5 px-4 py-2.5 cursor-pointer text-ge-text2 text-[13px]
-           transition-all duration-150 border-l-2 border-transparent;
+    @apply flex items-center gap-2.5 mx-2 px-3 py-2.5 rounded-md cursor-pointer
+           text-ge-shellmuted text-[13px] transition-all duration-150;
   }
-  .nav-item:hover  { @apply bg-ge-surface text-ge-text1; }
-  .nav-item.active { @apply bg-ge-accent/10 text-ge-accent border-l-ge-accent; }
+  .nav-item:hover  { @apply bg-ge-shell2 text-ge-shelltext; }
+  .nav-item.active { @apply bg-ge-navactive text-ge-navink font-medium shadow-sm; }
+  .nav-item.active:hover { @apply bg-ge-navactive text-ge-navink; }
   .live-chip {
     @apply inline-flex items-center gap-1.5 bg-emerald-900/30 border border-emerald-700/40
            rounded px-2 py-0.5 text-[10px] text-emerald-400 font-mono;

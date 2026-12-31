@@ -26,6 +26,20 @@ export default {
           text1:   'rgb(var(--ge-text1) / <alpha-value>)',
           text2:   'rgb(var(--ge-text2) / <alpha-value>)',
           text3:   'rgb(var(--ge-text3) / <alpha-value>)',
+          // Text that sits ON the accent, and the active navigation pill.
+          // These are tokens rather than a hard-coded `text-white` because a
+          // palette can want dark ink on a bright accent: the green palette's
+          // accent is #00ED64, on which white is unreadable. See index.css.
+          accentink:  'rgb(var(--ge-accent-ink) / <alpha-value>)',
+          navactive:  'rgb(var(--ge-nav-active) / <alpha-value>)',
+          navink:     'rgb(var(--ge-nav-ink) / <alpha-value>)',
+          // The chrome - sidebar and header. Fixed across light/dark in the
+          // crimson palette, mode-following in the green one; see index.css.
+          shell:       'rgb(var(--ge-shell) / <alpha-value>)',
+          shell2:      'rgb(var(--ge-shell2) / <alpha-value>)',
+          shellborder: 'rgb(var(--ge-shell-border) / <alpha-value>)',
+          shelltext:   'rgb(var(--ge-shell-text) / <alpha-value>)',
+          shellmuted:  'rgb(var(--ge-shell-muted) / <alpha-value>)',
         }
       },
       animation: {

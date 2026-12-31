@@ -622,7 +622,7 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
       </div>
 
       {partialCount > 0 && (
-        <div className="mb-2 text-[11px] text-amber-300 bg-amber-500/5 border border-amber-500/30
+        <div className="mb-2 text-[11px] text-ge-warn bg-amber-500/5 border border-amber-500/30
                         rounded px-2.5 py-1.5">
           ⚠ {partialCount} tag{partialCount > 1 ? 's are' : ' is'} not on every selected equipment
           (<span className="font-mono">N/M</span> badge). They can still be selected — the
@@ -665,7 +665,7 @@ function DynamicTagSelector({ tags, selected, setSelected }) {
                   </div>
                   <span className="text-[12px] text-ge-text1 flex-1 leading-tight">{tag.tag}</span>
                   {!avail && (
-                    <span className="text-[9px] font-mono text-amber-400 bg-amber-500/10 px-1 rounded flex-shrink-0">
+                    <span className="text-[9px] font-mono text-ge-warn bg-amber-500/10 px-1 rounded flex-shrink-0">
                       {tag.available_in}/{tag.total}
                     </span>
                   )}
@@ -1642,7 +1642,7 @@ export default function Reports() {
           </button>
 
           {savedFull && (
-            <span className="text-[11px] text-red-400 max-w-[380px] leading-tight">
+            <span className="text-[11px] text-ge-danger max-w-[380px] leading-tight">
               {savedCap.message}
             </span>
           )}
@@ -1693,9 +1693,9 @@ export default function Reports() {
       {warning && (
         <div className="card mb-3 bg-amber-500/5 border-amber-500/40">
           <div className="flex items-start gap-2">
-            <span className="text-amber-400 text-[13px] leading-none mt-0.5">⚠</span>
+            <span className="text-ge-warn text-[13px] leading-none mt-0.5">⚠</span>
             <div className="flex-1 min-w-0">
-              <p className="text-[12px] text-amber-300 font-medium">
+              <p className="text-[12px] text-ge-warn font-medium">
                 Report loaded successfully. {warning.count} unavailable tag
                 {warning.count > 1 ? 's were' : ' was'} skipped.
               </p>
@@ -1710,7 +1710,7 @@ export default function Reports() {
                     <div key={g.id} className="text-[11px] break-words">
                       <span className="font-mono text-ge-text1">{g.id}</span>
                       <span className="text-ge-text3"> — skipped: </span>
-                      <span className="text-amber-300 font-mono">{g.tags.join(', ')}</span>
+                      <span className="text-ge-warn font-mono">{g.tags.join(', ')}</span>
                     </div>
                   ))}
                   <p className="text-[10px] text-ge-text3 pt-1">

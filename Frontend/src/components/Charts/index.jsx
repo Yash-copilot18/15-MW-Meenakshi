@@ -5,7 +5,10 @@ import {
   ScatterChart, Scatter, XAxis, YAxis, CartesianGrid,
   Tooltip, Legend, ResponsiveContainer, ReferenceLine, Cell, LabelList,
 } from 'recharts'
-import { RECHARTS_COLORS as C } from '../../utils/helpers'
+// Chart colours come from the palette at run time, not from a constant -
+// see utils/chartColors.jsx for why Recharts cannot take the CSS variable
+// directly. Each component calls the hook so it re-renders on a switch.
+import { useChartColors } from '../../utils/chartColors'
 import { columnValueLabel, domainMax, CHART_LABEL_COLOR } from '../../utils/chartValueLabel'
 
 // Bar-chart axis ticks use the same bright, readable label colour as the bar value labels
@@ -13,13 +16,27 @@ import { columnValueLabel, domainMax, CHART_LABEL_COLOR } from '../../utils/char
 // scatter charts keep their existing muted ticks.
 const BAR_TICK = { fill: CHART_LABEL_COLOR, fontSize: 10 }
 
+// How thick a bar may get. Recharts divides the plot evenly between the
+// categories, so a chart with few of them - seven days, four inverters - gives
+// each bar a very wide slice and fills it. At full window width that made a
+// day's column about 150px across: a slab rather than a bar, where the eye
+// compares areas instead of heights and the chart reads as a block diagram.
+//
+// A CAP, not a fixed size: a busy month still shrinks its bars to fit, and
+// only the sparse charts are held back. The chart keeps the full width of its
+// card either way, with the spare space falling between the bars.
+const MAX_BAR_PX = 48
+// Laid on its side, so this is the bar's height. Smaller, because a horizontal
+// chart's rows are stacked and a thick one pushes the rest off the card.
+const MAX_BAR_PX_H = 26
+
 const TOOLTIP_STYLE = {
-  backgroundColor: '#1a2035',
-  border: '1px solid #2a3350',
+  backgroundColor: 'rgb(var(--ge-card))',
+  border: '1px solid rgb(var(--ge-border))',
   borderRadius: 6,
   fontSize: 11,
   fontFamily: 'IBM Plex Mono, monospace',
-  color: '#e8ecf4',
+  color: 'rgb(var(--ge-text1))',
 }
 
 const CustomTooltip = ({ active, payload, label, unit = '' }) => {
@@ -67,27 +84,41 @@ const CustomTooltip = ({ active, payload, label, unit = '' }) => {
 // axis reads 05:30 … 17:30, 19:00: both ends of the generating day are named,
 // which is what was asked for, at the cost of one wider gap at the right.
 //
-// `connectNulls` is left off on purpose - a missing half hour breaks the line
+// `connectNulls` is left off on purpose - a missing minute breaks the line
 // rather than being drawn across, because a straight segment over a gap is a
 // claim about power that was never measured.
+
+// The series carries a point a minute, so it cannot label every point. One tick
+// an hour, on the same minute the window opens, keeps the axis reading exactly
+// as it did at half-hourly resolution: 05:30, 06:30 ... 19:30.
+const TICK_STEP_MIN = 60
+const toMinutes = (label) => {
+  const [h, m] = String(label).split(':').map(Number)
+  return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null
+}
+
 export function PowerTrendChart({ data }) {
+  const C = useChartColors()
   const ticks = React.useMemo(() => {
-    const t = (data || []).filter((_, i) => i % 2 === 0).map(d => d.hour)
-    const last = data?.[data.length - 1]?.hour
-    if (last && !t.includes(last)) t[t.length - 1] = last
-    return t
+    const labels = (data || []).map(d => d.hour)
+    const first = labels.length ? toMinutes(labels[0]) : null
+    if (first == null) return []
+    return labels.filter(l => {
+      const m = toMinutes(l)
+      return m != null && (m - first) % TICK_STEP_MIN === 0
+    })
   }, [data])
 
   return (
     <ResponsiveContainer width="100%" height="100%">
-      {/* right margin leaves room for the 19:00 tick, which would otherwise be
-          clipped to "19:0" at the edge of the plotting area. bottom leaves room
+      {/* right margin leaves room for the 19:30 tick, which would otherwise be
+          clipped to "19:3" at the edge of the plotting area. bottom leaves room
           for the axis title below the tick labels. */}
       <AreaChart data={data} margin={{ top: 4, right: 18, left: -16, bottom: 16 }}>
         <defs>
           <linearGradient id="powerGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="5%"  stopColor={C.blue} stopOpacity={0.25} />
-            <stop offset="95%" stopColor={C.blue} stopOpacity={0}    />
+            <stop offset="5%"  stopColor={C.primary} stopOpacity={0.25} />
+            <stop offset="95%" stopColor={C.primary} stopOpacity={0}    />
           </linearGradient>
         </defs>
         <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
@@ -98,7 +129,7 @@ export function PowerTrendChart({ data }) {
         <YAxis tick={{ fill: C.text3, fontSize: 10 }} axisLine={false} tickLine={false}
                tickFormatter={v => `${v}MW`} />
         <Tooltip content={<CustomTooltip unit=" MW" />} />
-        <Area type="monotone" dataKey="power" name="Power" stroke={C.blue}
+        <Area type="monotone" dataKey="power" name="Power" stroke={C.primary}
               fill="url(#powerGrad)" strokeWidth={2} dot={false} />
       </AreaChart>
     </ResponsiveContainer>
@@ -107,6 +138,7 @@ export function PowerTrendChart({ data }) {
 
 // ── Daily Energy Bar Chart (MWh/day, last 7 days) ──────────────────────────────
 export function DailyEnergyChart({ data }) {
+  const C = useChartColors()
   return (
     <ResponsiveContainer width="100%" height="100%">
       <BarChart data={data} margin={{ top: 10, right: 8, left: -16, bottom: 0 }}>
@@ -117,7 +149,8 @@ export function DailyEnergyChart({ data }) {
                tickFormatter={v => (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v).toLocaleString())} />
         <Tooltip content={<CustomTooltip unit=" MWh" />} />
         {/* Permanent value label on every day's bar (visible without hovering). */}
-        <Bar dataKey="value" name="Energy" fill={C.blue} radius={[3,3,0,0]}
+        <Bar dataKey="value" name="Energy" fill={C.primary} radius={[3,3,0,0]}
+             maxBarSize={MAX_BAR_PX}
              fillOpacity={0.85} isAnimationActive={false}>
           <LabelList dataKey="value" content={columnValueLabel({ unit: 'MWh', barCount: data?.length || 0 })} />
         </Bar>
@@ -140,6 +173,7 @@ const IrrPowerTooltip = ({ active, payload }) => {
 }
 
 export function IrradiancePowerChart({ data }) {
+  const C = useChartColors()
   return (
     <ResponsiveContainer width="100%" height="100%">
       <ScatterChart margin={{ top: 4, right: 8, left: -16, bottom: 0 }}>
@@ -150,7 +184,7 @@ export function IrradiancePowerChart({ data }) {
         <YAxis type="number" dataKey="pwr" name="Power" unit=" MW"
                tick={{ fill: C.text3, fontSize: 10 }} axisLine={false} tickLine={false} />
         <Tooltip cursor={{ strokeDasharray: '3 3' }} content={<IrrPowerTooltip />} />
-        <Scatter name="Irradiance vs Power" data={data} fill={C.accent} fillOpacity={0.7} />
+        <Scatter name="Irradiance vs Power" data={data} fill={C.primary} fillOpacity={0.7} />
       </ScatterChart>
     </ResponsiveContainer>
   )
@@ -158,6 +192,7 @@ export function IrradiancePowerChart({ data }) {
 
 // ── PR vs Irradiance Dual Axis ────────────────────────────────────────────────
 export function PRIrradianceChart({ data }) {
+  const C = useChartColors()
   return (
     <ResponsiveContainer width="100%" height="100%">
       <LineChart data={data} margin={{ top: 4, right: 40, left: -16, bottom: 0 }}>
@@ -169,7 +204,7 @@ export function PRIrradianceChart({ data }) {
                axisLine={false} tickLine={false} />
         <Tooltip content={<CustomTooltip />} />
         <Line yAxisId="left"  type="monotone" dataKey="pr"  name="PR (%)"
-              stroke={C.accent} strokeWidth={2} dot={false} />
+              stroke={C.primary} strokeWidth={2} dot={false} />
         <Line yAxisId="right" type="monotone" dataKey="irr" name="Irradiance"
               stroke={C.amber} strokeWidth={1.5} strokeDasharray="4 4" dot={false} />
       </LineChart>
@@ -179,6 +214,7 @@ export function PRIrradianceChart({ data }) {
 
 // ── Inverter Comparison Horizontal Bar ────────────────────────────────────────
 export function InverterComparisonChart({ data }) {
+  const C = useChartColors()
   return (
     <ResponsiveContainer width="100%" height="100%">
       <BarChart data={data} layout="vertical" margin={{ top: 4, right: 24, left: 20, bottom: 0 }}>
@@ -188,7 +224,8 @@ export function InverterComparisonChart({ data }) {
         <YAxis type="category" dataKey="id" tick={{ ...BAR_TICK, fontSize: 11 }}
                axisLine={false} tickLine={false} />
         <Tooltip content={<CustomTooltip unit=" MW" />} />
-        <Bar dataKey="power" name="Output" fill={C.blue} radius={[0,3,3,0]} fillOpacity={0.85} />
+        <Bar dataKey="power" name="Output" fill={C.primary} radius={[0,3,3,0]}
+             maxBarSize={MAX_BAR_PX_H} fillOpacity={0.85} />
       </BarChart>
     </ResponsiveContainer>
   )
@@ -196,13 +233,14 @@ export function InverterComparisonChart({ data }) {
 
 // ── Weekly Energy Area ─────────────────────────────────────────────────────────
 export function WeeklyEnergyChart({ data }) {
+  const C = useChartColors()
   return (
     <ResponsiveContainer width="100%" height="100%">
       <AreaChart data={data} margin={{ top: 4, right: 8, left: -16, bottom: 0 }}>
         <defs>
           <linearGradient id="weekGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="5%"  stopColor={C.accent} stopOpacity={0.2} />
-            <stop offset="95%" stopColor={C.accent} stopOpacity={0}   />
+            <stop offset="5%"  stopColor={C.primary} stopOpacity={0.2} />
+            <stop offset="95%" stopColor={C.primary} stopOpacity={0}   />
           </linearGradient>
         </defs>
         <CartesianGrid strokeDasharray="3 3" stroke={C.grid} />
@@ -211,8 +249,8 @@ export function WeeklyEnergyChart({ data }) {
                tickFormatter={v => (v/1000).toFixed(1)+'k'} />
         <Tooltip content={<CustomTooltip unit=" MWh" />} />
         <ReferenceLine y={8000} stroke={C.amber} strokeDasharray="4 4" strokeWidth={1} label={false} />
-        <Area type="monotone" dataKey="value" name="Energy" stroke={C.accent}
-              fill="url(#weekGrad)" strokeWidth={2} dot={{ r: 3, fill: C.accent }} />
+        <Area type="monotone" dataKey="value" name="Energy" stroke={C.primary}
+              fill="url(#weekGrad)" strokeWidth={2} dot={{ r: 3, fill: C.primary }} />
       </AreaChart>
     </ResponsiveContainer>
   )
@@ -220,6 +258,7 @@ export function WeeklyEnergyChart({ data }) {
 
 // ── Monthly Energy Bar ─────────────────────────────────────────────────────────
 export function MonthlyEnergyChart({ data, currentMonth = 0 }) {
+  const C = useChartColors()
   return (
     <ResponsiveContainer width="100%" height="100%">
       <BarChart data={data} margin={{ top: 10, right: 8, left: -16, bottom: 0 }}>
@@ -229,10 +268,11 @@ export function MonthlyEnergyChart({ data, currentMonth = 0 }) {
                domain={[0, domainMax(data, 'value', 1.5)]}
                tickFormatter={v => (v >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v).toLocaleString())} />
         <Tooltip content={<CustomTooltip unit=" MWh" />} cursor={{ fill: 'rgba(255,255,255,0.04)' }} />
-        <Bar dataKey="value" name="Energy" radius={[4, 4, 0, 0]} isAnimationActive={false}>
+        <Bar dataKey="value" name="Energy" radius={[4, 4, 0, 0]}
+             maxBarSize={MAX_BAR_PX} isAnimationActive={false}>
           {data.map((d, i) => (
             // Highlight the current production month (brighter blue), others accent.
-            <Cell key={i} fill={d.month === currentMonth ? C.blue : C.accent}
+            <Cell key={i} fill={d.month === currentMonth ? C.primary : C.neutral}
                   fillOpacity={d.month === currentMonth ? 1 : 0.7} />
           ))}
           {/* Permanent value label on every month's bar (visible without hovering). */}

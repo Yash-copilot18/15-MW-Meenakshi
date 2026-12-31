@@ -23,8 +23,14 @@ export function KpiCard({ label, value, unit, change, up, color = 'blue' }) {
       </div>
       {change && (
         <div className="flex items-center gap-1.5">
+          {/* Up stays green and down stays red whatever the brand colour is -
+              the direction of a plant figure is read at a glance and must not
+              be guessed from a shade of the accent. The tokens, rather than a
+              fixed dark-theme tint: the old `bg-red-900/40 text-red-400` was a
+              dark-mode pairing that went to pale pink on pale pink once the
+              card underneath it turned white. */}
           <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
-            up ? 'bg-emerald-900/40 text-emerald-400' : 'bg-red-900/40 text-red-400'
+            up ? 'bg-ge-success/15 text-ge-success' : 'bg-ge-danger/15 text-ge-danger'
           }`}>
             {up ? '▲' : '▼'} {change}
           </span>
@@ -384,7 +390,7 @@ export function PromptDialog({
 
 
 // ── Progress Bar ──────────────────────────────────────────────────────────────
-export function ProgressBar({ value, max = 100, color = '#00d4aa', label, sublabel }) {
+export function ProgressBar({ value, max = 100, color = '#b63150', label, sublabel }) {
   const pct = Math.min((value / max) * 100, 100)
   return (
     <div className="mb-3">
@@ -404,7 +410,7 @@ export function StatusDot({ status }) {
   const colors = { Online:'bg-emerald-400', Normal:'bg-emerald-400', Active:'bg-emerald-400',
                    Warning:'bg-amber-400', Paused:'bg-amber-400',
                    Fault:'bg-red-400', Critical:'bg-red-400', Offline:'bg-red-400' }
-  return <span className={`inline-block w-1.5 h-1.5 rounded-full ${colors[status]||'bg-blue-400'}`} />
+  return <span className={`inline-block w-1.5 h-1.5 rounded-full ${colors[status]||'bg-ge-text3'}`} />
 }
 
 // ── Form Row ──────────────────────────────────────────────────────────────────
@@ -415,9 +421,18 @@ export function FormRow({ children, className = '' }) {
 }
 
 export function FormGroup({ label, children, className = '' }) {
+  // A control that has no label of its own still has to line up with the ones
+  // that do. A blank label (`label=" "`) holds that line open, so the control
+  // sits on the same baseline instead of riding up by the height of a label
+  // the group beside it carries. Rendered aria-hidden, because an empty label
+  // is spacing rather than something to read out; a group given no label at
+  // all is unaffected and keeps sitting flush to the top.
+  const spacer = typeof label === 'string' && label.trim() === '' && label !== ''
   return (
     <div className={`flex flex-col gap-1 flex-1 min-w-[140px] ${className}`}>
-      {label && <label className="form-label">{label}</label>}
+      {spacer
+        ? <span aria-hidden="true" className="form-label">&nbsp;</span>
+        : label ? <label className="form-label">{label}</label> : null}
       {children}
     </div>
   )

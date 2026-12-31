@@ -28,13 +28,3 @@ export function severityPillClass(sev) {
   return 'status-pill ' + (map[sev] || 'pill-blue')
 }
 
-export const RECHARTS_COLORS = {
-  accent:  '#00d4aa',
-  blue:    '#0099ff',
-  purple:  '#7c3aed',
-  amber:   '#f59e0b',
-  danger:  '#ef4444',
-  success: '#10b981',
-  text3:   '#6b7a99',
-  grid:    'rgba(255,255,255,0.06)',
-}

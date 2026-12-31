@@ -41,21 +41,30 @@ export default function Sidebar() {
 
   return (
     <aside
-      className={`flex flex-col bg-ge-dark border-r border-ge-border flex-shrink-0 z-10 transition-all duration-250 ${
+      className={`flex flex-col bg-ge-shell border-r border-ge-shellborder flex-shrink-0 z-10 transition-all duration-250 ${
         sidebarCollapsed ? 'w-14' : 'w-[220px]'
       }`}
     >
-      {/* Logo — the ACE RenewTech image (public/ace-renewtech-logo.png). The PNG already
-          carries its OWN opaque white background, so no extra chip/background/padding is
-          added around it — it sits flush in the 52px header area, sized to fill it neatly.
-          object-contain preserves the original proportions (no stretch/crop). Rendered from
-          the shared Sidebar, so the spacing is identical on every page. Trinity Touch now
-          sits in the top-right corner of the Header instead. */}
-      <div className={`flex items-center border-b border-ge-border min-h-[52px] ${sidebarCollapsed ? 'justify-center px-2' : 'px-4'}`}>
+      {/* Logo — ACE RenewTech, hard against the left edge of the window, with Trinity
+          Touch hard against the right edge of the Header. The two are rendered at the
+          SAME height (h-9) so they read as a matched pair across the top of the page.
+
+          It is `ace-renewtech-logo-tight.png`, not `ace-renewtech-logo.png`. The original
+          is a white tile whose artwork only occupies the middle 55% of its height - about
+          a quarter of the image is blank white above and below the mark. Giving both files
+          the same CSS height would therefore have drawn ACE's wordmark noticeably smaller
+          than Trinity's, matching the boxes but not the logos. The tight copy is that same
+          artwork with the blank margin cropped off and nothing else changed, so equal
+          height now means equal size on screen. The original file is untouched beside it;
+          point `src` back at it to undo this.
+
+          The PNG carries its own opaque white background, so no chip or padding is added
+          around it, and object-contain keeps the proportions. */}
+      <div className={`flex items-center border-b border-ge-shellborder min-h-[52px] ${sidebarCollapsed ? 'justify-center px-2' : 'pl-3 pr-2'}`}>
         <img
-          src="/ace-renewtech-logo.png"
+          src="/ace-renewtech-logo-tight.png"
           alt="ACE RenewTech"
-          className={`object-contain ${sidebarCollapsed ? 'h-8 w-10' : 'h-11 max-w-full'}`}
+          className={`object-contain ${sidebarCollapsed ? 'h-6 w-10' : 'h-9 max-w-full'}`}
         />
       </div>
 
@@ -67,7 +76,7 @@ export default function Sidebar() {
           return (
             <div key={group} className="py-1">
               {!sidebarCollapsed && (
-                <div className="px-4 py-1.5 text-[9px] font-semibold text-ge-text3 uppercase tracking-widest">
+                <div className="px-4 py-1.5 text-[9px] font-semibold text-ge-shellmuted uppercase tracking-widest">
                   {group}
                 </div>
               )}
@@ -93,12 +102,12 @@ export default function Sidebar() {
       </nav>
 
       {/* Collapse button */}
-      <div className="p-3 border-t border-ge-border">
+      <div className="p-3 border-t border-ge-shellborder">
         <button
           onClick={() => setSidebarCollapsed(s => !s)}
-          className="w-full flex items-center justify-center gap-1.5 py-1.5 bg-ge-surface
-                     border border-ge-border rounded-md text-ge-text2 text-xs
-                     hover:bg-ge-elevated hover:text-ge-text1 transition-all"
+          className="w-full flex items-center justify-center gap-1.5 py-1.5 bg-ge-shell2
+                     border border-ge-shellborder rounded-md text-ge-shellmuted text-xs
+                     hover:text-ge-shelltext transition-all"
         >
           {sidebarCollapsed
             ? <MdChevronRight className="text-base" />

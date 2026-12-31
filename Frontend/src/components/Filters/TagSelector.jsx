@@ -107,7 +107,7 @@ export default function TagSelector({ selected, setSelected }) {
                   className={`flex items-center gap-2 px-2.5 py-1.5 cursor-pointer
                              border-b border-ge-border last:border-b-0
                              transition-colors hover:bg-ge-surface
-                             ${selected.has(tag.name) ? 'bg-blue-950/40' : ''}`}
+                             ${selected.has(tag.name) ? 'bg-ge-accent/15' : ''}`}
                 >
                   <div className={`w-3.5 h-3.5 rounded flex items-center justify-center
                                   text-[9px] flex-shrink-0 border
@@ -150,7 +150,7 @@ export default function TagSelector({ selected, setSelected }) {
                     onClick={() => toggle(name)}
                     className="flex items-center gap-2 px-2.5 py-1.5 cursor-pointer
                                border-b border-ge-border last:border-b-0
-                               transition-colors hover:bg-ge-surface bg-blue-950/30"
+                               transition-colors hover:bg-ge-surface bg-ge-accent/10"
                   >
                     <div className="w-3.5 h-3.5 rounded flex items-center justify-center
                                     text-[9px] flex-shrink-0 bg-ge-blue border
