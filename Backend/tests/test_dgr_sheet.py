@@ -183,11 +183,14 @@ if db is not None:
               months[-1].values["ICR1_INVERTER1_TOTAL_GENERATION"])
 
         # ── The workbooks ────────────────────────────────────────────────────
-        for kind, rows, a, b in (
-                ("DGR", days[-1:], date(2026, 12, 1), date(2026, 12, 1)),
-                ("MGR", months, date(2026, 11, 1), date(2026, 11, 30)),
-                ("YGR", years, date(2026, 1, 1), date(2026, 12, 31))):
-            body = sheet.sheet(rows, f"{kind} Report", a, b)
+        # show_time mirrors the routers: the daily sheet names its clock
+        # window, the other two do not. Passed here rather than assumed, so
+        # this exercises the same payload shape the endpoints serve.
+        for kind, rows, a, b, show_time in (
+                ("DGR", days[-1:], date(2026, 12, 1), date(2026, 12, 1), True),
+                ("MGR", months, date(2026, 11, 1), date(2026, 11, 30), False),
+                ("YGR", years, date(2026, 1, 1), date(2026, 12, 31), False)):
+            body = sheet.sheet(rows, f"{kind} Report", a, b, show_time=show_time)
             check(f"{kind}: the body carries every column",
                   len(body["columns"]), 72)
             name, blob = generation_excel.sheet_workbook(body, kind)
@@ -199,10 +202,34 @@ if db is not None:
             import io, zipfile
             from openpyxl import load_workbook
             ws = load_workbook(io.BytesIO(blob)).worksheets[0]
-            check(f"{kind}: a column for the period and one per tag",
-                  ws.max_column, 73)
-            check(f"{kind}: the period column is frozen",
-                  ws.freeze_panes, "B7")
+            # Only the DGR carries a TIME column. Its one row names the clock
+            # window the averaged readings came from. An MGR would repeat that
+            # same window on every day of the month and a YGR's rows are months
+            # with no window at all, so both keep a single lead column.
+            lead = 2 if kind == "DGR" else 1
+            check(f"{kind}: a column for each period field and one per tag",
+                  ws.max_column, lead + 72)
+            # Columns only - row 1, not row 7. Freezing the header as well
+            # meant pinning rows 1-6 (Excel freezes from row 1 down), a 154pt
+            # block that stayed on screen for a whole month's scroll. The DATE
+            # column staying put is the half worth keeping on a 70-column
+            # sheet; the header scrolling away is the accepted cost.
+            check(f"{kind}: the period columns are frozen, and only them",
+                  ws.freeze_panes, f"{chr(ord('A') + lead)}1")
+            if lead == 2:
+                check(f"{kind}: the time column names the window",
+                      ws.cell(6, 2).value, "TIME")
+                check(f"{kind}: every row carries the window",
+                      {ws.cell(r, 2).value
+                       for r in range(7, 7 + len(body["rows"]))},
+                      {"05:30"})
+            else:
+                # Stated rather than left to the column count: a change that
+                # puts the window back would otherwise pass here unnoticed.
+                check(f"{kind}: no time column",
+                      ws.cell(6, 2).value == "TIME", False)
+                check(f"{kind}: no row carries a window",
+                      any(r.get("time") for r in body["rows"]), False)
             text = " ".join(str(c.value) for r in ws.iter_rows()
                             for c in r if isinstance(c.value, str))
             for banned in ("Equipment Type", "Equipment ID", "Aggregation", "SPARE"):
@@ -227,12 +254,53 @@ section("Re-reading only what changed")
 # minute. What matters is that the saving changes nothing: a cached answer has
 # to equal the one built from scratch, including when only part of the range
 # was warmed.
+#
+# WHY THE FLOATS ARE COMPARED WITH A TOLERANCE AND EVERYTHING ELSE IS NOT
+#
+# The averaged columns - ambient temperature, humidity, pressure, wind - are
+# SQL Server's own AVG(), and we do nothing to them but cast to float. That
+# AVG is not bit-stable: the same day's 841 rows, with the same filter, come
+# back as 993.8328188870386 when the scan covers 01-11 to 30-11 and
+# 993.8328188870387 when it covers 06-11 to 30-11. Summing in a different
+# order gives a different last bit, and the order follows the query plan.
+#
+# So a 1-ulp difference here is the database, not the cache, and asserting
+# exact equality tests the engine's floating-point associativity rather than
+# anything this module does. The tolerance below is 1e-9 relative - about
+# four million times wider than the drift observed, and still tight enough
+# that a cache genuinely serving the wrong day's figure cannot slip through.
+# Labels, archived, quality, the text columns and every None stay exact.
 if db is not None:
     try:
         def snapshot(rows):
             return [(r.label, r.archived, r.quality,
                      tuple(sorted(r.values.items())),
                      tuple(sorted(r.texts.items()))) for r in rows]
+
+        def same(a, b, rel=1e-9):
+            """Equal, allowing an averaged column its last bit."""
+            if isinstance(a, float) and isinstance(b, float):
+                return a == b or abs(a - b) <= rel * max(abs(a), abs(b), 1.0)
+            if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+                return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+            return a == b
+
+        def check_same(label, got, want):
+            """`check`, but floats need only agree to within `same`."""
+            global PASS, FAIL
+            if same(got, want):
+                PASS += 1
+            else:
+                FAIL += 1
+                _FAILED.append(label)
+                # Report the first row that actually differs, not 30 of them.
+                for g, w in zip(got, want):
+                    if not same(g, w):
+                        print(f"  FAIL  {label}\n        row  {w[0]}"
+                              f"\n        got  {g!r}\n        want {w!r}")
+                        break
+                else:
+                    print(f"  FAIL  {label}: {len(got)} rows, want {len(want)}")
 
         for name, build in (
                 ("a single day", lambda: sheet.day_rows(db, "2026-11-30", "2026-11-30")),
@@ -243,11 +311,19 @@ if db is not None:
             sheet.forget_cached_days()
             cold = snapshot(build())
             warm = snapshot(build())
+            # Nothing was re-read between these two, so this one IS exact.
             check(f"{name}: a kept day reads the same as a rebuilt one", warm, cold)
 
             sheet.forget_cached_days()
             sheet.day_rows(db, "2026-11-01", "2026-11-05")      # warm part of it
-            check(f"{name}: and so does a half-warm range", snapshot(build()), cold)
+            check_same(f"{name}: and so does a half-warm range", snapshot(build()), cold)
+
+            # The tolerance must not be a blanket pass: a row that really is
+            # the wrong day has to fail. Shift one row and confirm it does.
+            if len(cold) > 2:
+                shifted = cold[1:] + cold[:1]
+                check(f"{name}: and a shifted row would still be caught",
+                      same(shifted, cold), False)
 
         # A day whose fingerprint moves must be rebuilt, not served from memory.
         sheet.forget_cached_days()
@@ -316,7 +392,14 @@ if db is not None:
     check("the monthly sheet answers with no parameters at all",
           (bare_m["title"], len(bare_m["columns"])),
           ("Monthly Generation Report - December 2026", 72))
-    check("and carries the one day December holds", len(bare_m["rows"]), 1)
+    # The monthly sheet is the shape of the month, not the shape of the data:
+    # every day of December that has happened, archived or not, up to today.
+    from datetime import date as _date
+    _expected = (_date.today().day if _date.today().year == 2026
+                 and _date.today().month == 12 else 31)
+    check("and carries every day of December so far", len(bare_m["rows"]), _expected)
+    check("including the days the feed never covered",
+          sum(1 for r in bare_m["rows"] if r["archived"]), 1)
 
     bare_y = sheet_yearly(None, db)
     check("the yearly sheet answers with no parameters at all",
@@ -355,6 +438,28 @@ if db is not None:
                 for c in range(int(lo), min(int(hi), n) + 1):
                     w[c] = float(width)
         return {c: round(v * 7) for c, v in w.items()}
+
+    section("Asking for a month does not change what a day says")
+    # The Time column was first taken off the monthly sheet by clearing
+    # SheetRow.time on its rows. The rows are cached objects handed to every
+    # caller (_DAY_CACHE), so that cleared the field on the shared row and the
+    # DAILY sheet lost its window too - but only after someone had asked for a
+    # month, which is why it survived a direct check of the daily endpoint.
+    #
+    # The order below is the whole test: month first, then the day.
+    day = "2026-11-30"
+    sheet.month_rows(db, 11, 2026)
+    after = sheet.day_rows(db, day, day)
+    check("a day still names its window after a month was built",
+          after[0].time, sheet.WINDOW_LABEL)
+    check("and its payload carries it", 
+          sheet.sheet(after, "Daily", date(2026, 11, 30), date(2026, 11, 30))
+          ["rows"][0]["time"], sheet.WINDOW_LABEL)
+    check("while the month's payload carries none",
+          any(r["time"] for r in sheet.sheet(
+              sheet.month_rows(db, 11, 2026), "Monthly",
+              date(2026, 11, 1), date(2026, 11, 30), show_time=False)["rows"]),
+          False)
 
     import tempfile                                               # noqa: E402
     tmp = tempfile.mkdtemp(prefix="dgr_fit_")
@@ -405,9 +510,15 @@ if db is not None:
                 and gx._text_px(str(ws.cell(r, 1).value)) > widths[1] - gx._CELL_PAD_PX]
         check(f"{kind}: no date or month is too wide for its column", over, [])
 
+        # The parameter columns only: the lead columns (the period, and the
+        # time beside it on a day sheet) are sized to their own bounds.
+        lead = 2 if kind in ("DGR", "MGR") else 1
         check(f"{kind}: the columns stay within their bounds",
               all(gx._PARAM_MIN_PX - 8 <= widths[c] <= gx._PARAM_MAX_PX + 8
-                  for c in range(2, ws.max_column + 1)), True)
+                  for c in range(lead + 1, ws.max_column + 1)), True)
+        check(f"{kind}: the lead columns stay within their bounds",
+              all(gx._PERIOD_MIN_PX - 8 <= widths[c] <= gx._PERIOD_MAX_PX + 8
+                  for c in range(1, lead + 1)), True)
 
     # The word the header adds is dropped wherever it already appears.
     check("a subject keeps its own words",

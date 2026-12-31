@@ -56,6 +56,38 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 # How a tag becomes a number
 # ─────────────────────────────────────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# The reporting window
+# ─────────────────────────────────────────────────────────────────────────────
+# The plant's generating day, 05:30 to 19:30 plant-local - the same window the
+# dashboard's power trend plots, so the two agree about what "the day" means.
+#
+# Only the averaged and peak readings are taken from inside it. That is where
+# the window makes a difference: an ambient temperature or humidity averaged
+# across midnight to midnight is half a measurement of the night, which is not
+# what a generation report is reporting on. Peaks are unaffected in practice
+# because they occur in daylight, and the window is wide enough to hold the
+# whole of it at this latitude.
+#
+# The lifetime counters, the plant's own start and stop stamps, and the row
+# census are deliberately NOT clipped: a counter's closing value and the
+# question of whether a day carries data at all are facts about the day, not
+# about daylight.
+WINDOW_START_MIN = 5 * 60 + 30        # 05:30
+WINDOW_END_MIN   = 19 * 60 + 30       # 19:30
+# What the Time cell shows. The start of the generating day only - the window
+# itself is still 05:30 to 19:30 and every clipped figure is still measured
+# over all of it. This is a label, not a bound: changing it moves no data.
+WINDOW_LABEL     = "05:30"
+
+# Minutes past midnight for a LocalCol stamp, so the window can be applied in
+# the WHERE clause. The date range already bounds the scan, so this costs a
+# predicate on an already narrow set of rows.
+_MINUTE_OF_DAY = ("(DATEPART(HOUR, [LocalCol]) * 60 "
+                  "+ DATEPART(MINUTE, [LocalCol]))")
+_IN_WINDOW = f"AND {_MINUTE_OF_DAY} BETWEEN :w_from AND :w_to"
+
+
 LAST    = "last"      # lifetime counter: where it stood at the end
 FIRST   = "first"     # a yesterday tag, read before the day overwrites it
 DAY_MAX = "day_max"   # resets at midnight, climbs through the day
@@ -90,82 +122,151 @@ class Column:
 _METER_CEILING = site.DAILY_ENERGY_CEILING_KWH
 
 
-def _inv(suffix: str, label: str, unit: str, rule: str, period: str,
-         dp: int = 3) -> List[Column]:
-    """The same tag for each of the four inverters, in site order."""
-    return [Column(f"{inv}_{suffix}", f"{generation._label(inv)} {label}",
-                   unit, rule, period, dp) for inv in site.INVERTERS]
-
-
-def _mfm(meter: str, short: str) -> List[Column]:
-    """Export and import for one meter.
+def _mfm(meter: str, short: str, flow: str) -> List[Column]:
+    """One flow - export or import - for one meter.
 
     TOTAL is MWh and TODAY/YESTERDAY are kWh on the same meter - measured, not
     assumed: on 2026-11-20 ICR1_OG read TOTAL 4,174.46 against TODAY 90,540.75
     for a day the inverters made 91.8 MWh.
+
+    Export and import are separated in the sheet rather than interleaved per
+    meter: export is what the plant is paid for and import is auxiliary draw,
+    two different questions, and a reader comparing the four meters' exports
+    should not have to step over an import column between each pair.
     """
+    f = flow.title()
+    return [
+        Column(f"{meter}_TOTAL_{flow}",     f"{short} Total {f}",     "MWh", LAST,    PEAK),
+        Column(f"{meter}_TODAY_{flow}",     f"{short} Today {f}",     "kWh", DAY_MAX, SUM,  ceiling=_METER_CEILING),
+        Column(f"{meter}_YESTERDAY_{flow}", f"{short} Yesterday {f}", "kWh", FIRST,   PEAK, ceiling=_METER_CEILING),
+    ]
+
+
+# Which meters hang off which control room. The plant's two ICRs are not
+# symmetric: ICR1 carries both incomers and the outgoing feeder, ICR2 carries
+# only its interconnect, so the blocks below are 29 and 17 columns rather than
+# an even split.
+_METERS = {
+    "ICR1": [
+        ("ICR1_INCOMER1_MFM", "ICR1 Incomer1"),
+        ("ICR1_INCOMER2_MFM", "ICR1 Incomer2"),
+        ("ICR1_OG_MFM",       "ICR1 OG"),
+    ],
+    "ICR2": [
+        ("ICR2_ICOG_MFM",     "ICR2 ICOG"),
+    ],
+}
+
+
+def _icr_block(icr: str) -> List[Column]:
+    """Every column belonging to one control room, in reading order.
+
+    The sheet is blocked by ICR: all of ICR1's generation, metering, power and
+    yield, then all of ICR2's. A control room is the unit an operator actually
+    works in and reports on, so its figures sit together rather than being
+    split across six category groups that each step from one ICR to the other
+    and back.
+
+    Both halves are derived - inverters from site.INVERTERS, meters from
+    _METERS - so adding a device to the site definition puts it in the sheet
+    in the right block without editing this function.
+    """
+    invs = [i for i in site.INVERTERS if i.startswith(icr)]
     out: List[Column] = []
-    for flow in ("EXPORT", "IMPORT"):
-        f = flow.title()
+
+    # Generation, grouped by device: a machine's day, its lifetime counter and
+    # its yesterday figure side by side.
+    for inv in invs:
+        lab = generation._label(inv)
         out += [
-            Column(f"{meter}_TOTAL_{flow}",     f"{short} Total {f}",     "MWh", LAST,    PEAK),
-            Column(f"{meter}_TODAY_{flow}",     f"{short} Today {f}",     "kWh", DAY_MAX, SUM,  ceiling=_METER_CEILING),
-            Column(f"{meter}_YESTERDAY_{flow}", f"{short} Yesterday {f}", "kWh", FIRST, PEAK, ceiling=_METER_CEILING),
+            Column(f"{inv}_TODAY_GENERATION",     f"{lab} Generation",       "MWh", ENERGY, SUM,  3),
+            Column(f"{inv}_TOTAL_GENERATION",     f"{lab} Total Generation", "MWh", LAST,   PEAK, 3),
+            Column(f"{inv}_YESTERDAY_GENERATION", f"{lab} Yesterday Gen",    "MWh", FIRST,  PEAK, 3),
         ]
-    return out
 
+    # Export - what the plant is paid for.
+    for meter, short in _METERS[icr]:
+        out += _mfm(meter, short, "EXPORT")
 
-COLUMNS: List[Column] = [
-    # ── Generation ───────────────────────────────────────────────────────────
-    *_inv("TODAY_GENERATION",     "Generation",       "MWh", ENERGY,  SUM),
-    *_inv("TOTAL_GENERATION",     "Total Generation", "MWh", LAST,    PEAK),
-    *_inv("YESTERDAY_GENERATION", "Yesterday Gen",    "MWh", FIRST,   PEAK),
-
-    # ── Metering ─────────────────────────────────────────────────────────────
-    *_mfm("ICR1_INCOMER1_MFM", "ICR1 Incomer1"),
-    *_mfm("ICR1_INCOMER2_MFM", "ICR1 Incomer2"),
-    *_mfm("ICR1_OG_MFM",       "ICR1 OG"),
-    *_mfm("ICR2_ICOG_MFM",     "ICR2 ICOG"),
-    Column("IC1_MFM_IMPORT_ENERGY",           "IC1 Total Import",     "kWh", LAST,    PEAK),
-    Column("IC1_MFM_TODAY_IMPORT_ENERGY",     "IC1 Today Import",     "kWh", DAY_MAX, SUM,  ceiling=_METER_CEILING),
-    Column("IC1_MFM_YESTERDAY_IMPORT_ENERGY", "IC1 Yesterday Import", "kWh", FIRST, PEAK, ceiling=_METER_CEILING),
-
-    # ── Power ────────────────────────────────────────────────────────────────
+    # Peak power. Grouped by tag rather than by device: within one ICR the
+    # point of the column is the comparison between its machines.
+    #
     # A real daily peak, not a rating: on the dull 2026-11-25 ICR1 INV1 reached
     # 3,166 kW against 4,240 the day before. The plant clips at nameplate on
     # most days, which is what makes the column look constant at a glance.
-    *_inv("PEAK_AC_POWER", "Peak AC", "kW", DAY_MAX, PEAK, 0),
-    *_inv("PEAK_DC_POWER", "Peak DC", "kW", DAY_MAX, PEAK, 0),
+    out += [Column(f"{inv}_PEAK_AC_POWER", f"{generation._label(inv)} Peak AC",
+                   "kW", DAY_MAX, PEAK, 0) for inv in invs]
+    out += [Column(f"{inv}_PEAK_DC_POWER", f"{generation._label(inv)} Peak DC",
+                   "kW", DAY_MAX, PEAK, 0) for inv in invs]
+
+    # Import - auxiliary draw, a different question from export, so it follows
+    # rather than interleaving with it.
+    for meter, short in _METERS[icr]:
+        out += _mfm(meter, short, "IMPORT")
+
+    out.append(Column(f"{icr}_SP_YIELD", f"{icr} Specific Yield",
+                      "kWh/kWp", DAY_MAX, SUM))
+    return out
+
+
+# ── Column order ─────────────────────────────────────────────────────────────
+# One list, read left to right by the UI table and by every Excel sheet, so the
+# screen and the workbook can never disagree about what sits where.
+#
+# Blocked by control room - everything ICR1, then everything ICR2, then what
+# belongs to neither: the IC1 meter, the plant-wide block and weather. Within
+# weather the grouping is by family rather than by the physical column order of
+# dbo.DGR, which interleaves humidity and wind between GHI and its own
+# cumulative and peak.
+COLUMNS: List[Column] = [
+    # ── ICR1 ─────────────────────────────────────────────────────────────────
+    *_icr_block("ICR1"),
+
+    # ── ICR2 ─────────────────────────────────────────────────────────────────
+    *_icr_block("ICR2"),
+
+    # ── Plant-wide ───────────────────────────────────────────────────────────
+    # IC1 is named for neither control room and the tag spelling differs from
+    # the ICR meters above (IMPORT_ENERGY, not TOTAL_IMPORT), so it sits here
+    # rather than being forced into one of the two blocks. Move it into ICR1
+    # if the plant's own paperwork puts it there.
+    Column("IC1_MFM_IMPORT_ENERGY",           "IC1 Total Import",     "kWh", LAST,    PEAK),
+    Column("IC1_MFM_TODAY_IMPORT_ENERGY",     "IC1 Today Import",     "kWh", DAY_MAX, SUM,  ceiling=_METER_CEILING),
+    Column("IC1_MFM_YESTERDAY_IMPORT_ENERGY", "IC1 Yesterday Import", "kWh", FIRST,   PEAK, ceiling=_METER_CEILING),
+
+    Column("PLANT_START_TIME",   "Plant Start",         "",  TEXT,    PEAK, 0),
+    Column("PLANT_STOP_TIME",    "Plant Stop",          "",  TEXT,    PEAK, 0),
+    Column("GRID_AVAILABILITY",  "Grid Availability",   "%", DAY_MAX, AVG, 1),
+    # Not in the plant's tag list, and the name is misspelt in the table
+    # itself. Kept because it carries readings and dropping a column that
+    # holds data is not a reordering. Parked next to the correctly spelt
+    # availability column, where the two can be compared.
+    Column("GRID_AVALABILITY",   "Grid Status",         "",  DAY_MAX, AVG, 1),
+    Column("PLANT_AVAILABILITY", "Plant Availability",  "%", DAY_MAX, AVG, 1),
 
     # ── Weather ──────────────────────────────────────────────────────────────
-    Column("MODULE_TEMPERATURE",          "Module Temp",      "°C",     MEAN,    AVG, 1),
-    Column("AVERAGE_MODULE_TEMPERATURE",  "Avg Module Temp",  "°C",     DAY_MAX, AVG, 1),
-    Column("PEAK_MODULE_TEMPERATURE",     "Peak Module Temp", "°C",     DAY_MAX, PEAK, 1),
-    Column("AMBIENT_TEMPERATURE",         "Ambient Temp",     "°C",     MEAN,    AVG, 1),
-    Column("AVERAGE_AMBIENT_TEMPERATURE", "Avg Ambient Temp", "°C",     DAY_MAX, AVG, 1),
-    Column("PEAK_AMBIENT_TEMPERATURE",    "Peak Ambient Temp", "°C",    DAY_MAX, PEAK, 1),
-    Column("AIR_TEMPERATURE",             "Air Temp",         "°C",     MEAN,    AVG, 1),
-    Column("GHI_IRRADITION",              "GHI",              "W/m²",   MEAN,    AVG, 1),
-    Column("CUMMULATIVE_GHI_IRRADITION",  "GHI Insolation",   "kWh/m²", DAY_MAX, SUM),
-    Column("PEAK_GHI",                    "Peak GHI",         "W/m²",   DAY_MAX, PEAK, 1),
-    Column("GTI_IRRADITION",              "GTI",              "W/m²",   MEAN,    AVG, 1),
-    Column("CUMMULATIVE_GTI_IRRADITION",  "GTI Insolation",   "kWh/m²", DAY_MAX, SUM),
-    Column("PEAK_GTI",                    "Peak GTI",         "W/m²",   DAY_MAX, PEAK, 1),
-    Column("HUMIDITY",                    "Humidity",         "%",           MEAN,    AVG, 1),
-    Column("RAIN",                        "Rain",             "mm",          DAY_MAX, SUM, 1),
-    Column("WIND_SPEED",                  "Wind Speed",       "m/s",         MEAN,    AVG, 1),
-    Column("WIND_DIRECTION",              "Wind Direction",   "°",      MEAN,    AVG, 0),
-    Column("AIR_PRESSURE",                "Air Pressure",     "hPa",         MEAN,    AVG, 1),
+    Column("MODULE_TEMPERATURE",          "Module Temp",       "°C", MEAN,    AVG, 1),
+    Column("AVERAGE_MODULE_TEMPERATURE",  "Avg Module Temp",   "°C", DAY_MAX, AVG, 1),
+    Column("PEAK_MODULE_TEMPERATURE",     "Peak Module Temp",  "°C", DAY_MAX, PEAK, 1),
+    Column("AMBIENT_TEMPERATURE",         "Ambient Temp",      "°C", MEAN,    AVG, 1),
+    Column("AVERAGE_AMBIENT_TEMPERATURE", "Avg Ambient Temp",  "°C", DAY_MAX, AVG, 1),
+    Column("PEAK_AMBIENT_TEMPERATURE",    "Peak Ambient Temp", "°C", DAY_MAX, PEAK, 1),
+    Column("AIR_TEMPERATURE",             "Air Temp",          "°C", MEAN,    AVG, 1),
 
-    # ── Plant ────────────────────────────────────────────────────────────────
-    Column("ICR1_SP_YIELD",      "ICR1 Specific Yield", "kWh/kWp", DAY_MAX, SUM),
-    Column("ICR2_SP_YIELD",      "ICR2 Specific Yield", "kWh/kWp", DAY_MAX, SUM),
-    Column("GRID_AVAILABILITY",  "Grid Availability",   "%",       DAY_MAX, AVG, 1),
-    Column("GRID_AVALABILITY",   "Grid Status",         "",        DAY_MAX, AVG, 1),
-    Column("PLANT_AVAILABILITY", "Plant Availability",  "%",       DAY_MAX, AVG, 1),
-    Column("PLANT_START_TIME",   "Plant Start",         "",        TEXT,    PEAK, 0),
-    Column("PLANT_STOP_TIME",    "Plant Stop",          "",        TEXT,    PEAK, 0),
+    Column("GHI_IRRADITION",              "GHI",             "W/m²",   MEAN,    AVG, 1),
+    Column("CUMMULATIVE_GHI_IRRADITION",  "GHI Insolation",  "kWh/m²", DAY_MAX, SUM),
+    Column("PEAK_GHI",                    "Peak GHI",        "W/m²",   DAY_MAX, PEAK, 1),
+    Column("GTI_IRRADITION",              "GTI",             "W/m²",   MEAN,    AVG, 1),
+    Column("CUMMULATIVE_GTI_IRRADITION",  "GTI Insolation",  "kWh/m²", DAY_MAX, SUM),
+    Column("PEAK_GTI",                    "Peak GTI",        "W/m²",   DAY_MAX, PEAK, 1),
+
+    Column("HUMIDITY",       "Humidity",       "%",   MEAN,    AVG, 1),
+    Column("RAIN",           "Rain",           "mm",  DAY_MAX, SUM, 1),
+    Column("WIND_SPEED",     "Wind Speed",     "m/s", MEAN,    AVG, 1),
+    Column("WIND_DIRECTION", "Wind Direction", "°",   MEAN,    AVG, 0),
+    Column("AIR_PRESSURE",   "Air Pressure",   "hPa", MEAN,    AVG, 1),
 ]
+
 
 BY_NAME: Dict[str, Column] = {c.name: c for c in COLUMNS}
 
@@ -188,6 +289,9 @@ def _clock(raw) -> Optional[str]:
 class SheetRow:
     """One period - a day in the daily and monthly sheets, a month in the yearly."""
     label: str
+    # The clock window the averaged readings came from, shown beside the date.
+    # None on the yearly sheet, whose rows are months rather than days.
+    time: Optional[str] = None
     values: Dict[str, Optional[float]] = field(default_factory=dict)
     texts: Dict[str, Optional[str]] = field(default_factory=dict)
     quality: str = generation.OK
@@ -197,6 +301,7 @@ class SheetRow:
     def as_dict(self) -> dict:
         return {
             "label":    self.label,
+            "time":     self.time,
             "values":   self.values,
             "texts":    self.texts,
             "quality":  self.quality,
@@ -230,8 +335,10 @@ def _day_values(db: Session, start: date, end: date) -> Dict[date, Dict[str, obj
         f"SELECT CONVERT(date, [LocalCol]) AS d, {', '.join(picks)} "
         f"FROM [dbo].[{site.DGR_TABLE}] WITH (NOLOCK) "
         f"WHERE [LocalCol] >= :start AND [LocalCol] < :stop "
+        f"{_IN_WINDOW} "
         f"GROUP BY CONVERT(date, [LocalCol])"
-    ), {"start": start, "stop": end + timedelta(days=1)})
+    ), {"start": start, "stop": end + timedelta(days=1),
+        "w_from": WINDOW_START_MIN, "w_to": WINDOW_END_MIN})
 
     out: Dict[date, Dict[str, object]] = {}
     for row in rows:
@@ -448,6 +555,7 @@ def _build_days(db: Session, from_day, to_day) -> List[SheetRow]:
         open_ = opening.get(day, {})
         gen  = energy.get(day)
         row = SheetRow(label=day.strftime(report_excel.DATE_FORMAT),
+                       time=WINDOW_LABEL,
                        archived=bool(raw))
         if gen is not None:
             row.quality, row.archived = gen.quality, gen.archived
@@ -505,11 +613,46 @@ def _roll(col: Column, days: Sequence[SheetRow]) -> Optional[float]:
 
 
 def month_rows(db: Session, month: int, year: int) -> List[SheetRow]:
-    """The monthly sheet: a row for each day the archive holds that month."""
+    """The monthly sheet: a row for every day of the month that has happened.
+
+    The sheet is the shape of the month, not the shape of the data. A month
+    that the archive only partly covers still lists all of its days, so a gap
+    in the feed is visible as the gap it is instead of silently shortening the
+    report to the days that happen to have readings.
+
+    The current month stops at today - there is nothing to say about a day that
+    has not arrived. Today itself is a day in progress: see `_in_progress`.
+    """
     generation._check_month(month, year)
-    last = monthrange(year, month)[1]
-    rows = day_rows(db, date(year, month, 1), date(year, month, last))
-    return [r for r in rows if r.archived]
+    first = date(year, month, 1)
+    last  = date(year, month, monthrange(year, month)[1])
+    today = date.today()
+    if first > today:                       # a month still entirely ahead of us
+        return []
+    rows = day_rows(db, first, min(last, today))
+    if rows and not rows[-1].archived and min(last, today) == today:
+        rows[-1] = _in_progress(rows[-1])
+
+    return rows
+
+
+def _in_progress(row: SheetRow) -> SheetRow:
+    """Today, before the first reading of the day has been archived.
+
+    Energy columns are counters that start the day at nothing, so zero is the
+    plant's actual generation so far and the row climbs from it as the feed
+    writes. Every other column stays blank: an irradiance or a temperature of
+    zero would be a reading, and we have not taken one. The moment the archive
+    carries the day this row is rebuilt from it in the ordinary way, so the
+    zero only ever stands for the stretch between midnight and first light.
+    """
+    row.time    = WINDOW_LABEL
+    row.quality = generation.OK
+    row.note    = "day in progress - figures build as the feed writes"
+    for col in COLUMNS:
+        if col.rule == ENERGY:
+            row.values[col.name] = 0.0
+    return row
 
 
 def year_rows(db: Session, year: int) -> List[SheetRow]:
@@ -566,8 +709,25 @@ def _dates(year: int) -> List[date]:
 
 
 def sheet(rows: Sequence[SheetRow], title: str, from_dt: date,
-          to_dt: date, db: Optional[Session] = None) -> dict:
-    """What the endpoints and the workbook builder both read."""
+          to_dt: date, db: Optional[Session] = None,
+          show_time: bool = True) -> dict:
+    """What the endpoints and the workbook builder both read.
+
+    `show_time` drops the Time column. Only the DAILY sheet wants it: its one
+    row names the clock window the averaged readings came from. A month would
+    repeat that same window on thirty rows, a column that never varies on a
+    sheet that is already seventy-two wide.
+
+    It is applied HERE, to the payload, and not by clearing `SheetRow.time` on
+    the rows themselves - the rows are cached objects (see `_DAY_CACHE`) handed
+    out to every caller, so clearing a field on them took the Time column off
+    the daily sheet too, as soon as anyone had asked for a month. A report's
+    shape is a property of the report, not of the day.
+
+    The UI drops the column when no row carries a time (DGRReports.jsx,
+    `showTime`) and the workbook drops its lead column the same way, both
+    reading this one payload, so the screen and the file cannot disagree.
+    """
     return {
         # Carried so a page left open on a plant whose feed has stopped says
         # so, rather than redrawing the last good day indefinitely.
@@ -582,6 +742,7 @@ def sheet(rows: Sequence[SheetRow], title: str, from_dt: date,
         "to_iso":   to_dt.isoformat(),
         "columns": [{"name": c.name, "label": c.label, "unit": c.unit,
                      "dp": c.dp, "text": c.rule == TEXT} for c in COLUMNS],
-        "rows":    [r.as_dict() for r in rows],
+        "rows":    [{**r.as_dict(), **({} if show_time else {"time": None})}
+                    for r in rows],
         "archived": sum(1 for r in rows if r.archived),
     }
