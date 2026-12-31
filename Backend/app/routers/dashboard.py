@@ -72,6 +72,55 @@ def _pct_change(current: float, previous: float):
     return f"{pct:+.1f}%", pct >= 0
 
 
+# ── Performance ratio ─────────────────────────────────────────────────────────
+#
+# Energy out cannot exceed energy in. A ratio above 100% is therefore never a
+# plant condition - it is a wrong denominator or a broken sensor - so this
+# returns no figure rather than a capped one. Showing a flat 100 would read as
+# a perfect plant to anyone looking at the tile, which is the opposite of true.
+MAX_PLAUSIBLE_PR = 100.0
+
+# Below this the day has barely started: H is near zero and the quotient is
+# meaningless, not small. 0.05 kWh/m2 is roughly the first three minutes of
+# first light at this site.
+MIN_INSOLATION_KWH_M2 = 0.05
+
+
+def performance_ratio(today_mwh: float, gti_cumm: float) -> Optional[float]:
+    """PR as a percentage, or None when the inputs cannot support one.
+
+    IEC 61724 energy form:
+
+        PR = (E / P0) / (H_poa / G_stc)
+
+    with G_stc = 1 kW/m2, so the reference yield is numerically H_poa in
+    kWh/m2 and the expression reduces to (E / P0) / H_poa. Both E and H are
+    counters accumulating to the same instant, so a part-finished day gives a
+    valid ratio - the tile is live from first light, not only at midnight.
+
+    P0 is `site.PLANT_DC_CAPACITY_MWP`, the DC array nameplate, and NOT the
+    15 MW AC rating. This is the whole of the fix for the ratio reading above
+    100: the array clips at its AC rating for hours on a clear day, so
+    referencing energy to 15 MW divides by a capacity the plant does not have
+    and lands near 113% on an ordinary day. Against the measured 19.8 MWp the
+    same 33 clean days in the archive come out at 42.6-99.0%, mean 83.4%, which
+    is this plant's actual ratio. See app/config.py for how 19.8 was measured.
+
+    Returns None in two cases, both of which the dashboard renders as "--":
+
+      * Before there is enough irradiation to divide by.
+      * When the arithmetic still exceeds 100%. Six days in the archive carry
+        an export meter that read 929-2,954 MWh against a 15 MW plant; those
+        are a meter fault, and the honest tile is empty.
+    """
+    if gti_cumm <= MIN_INSOLATION_KWH_M2 or today_mwh <= 0:
+        return None
+    if site.PLANT_DC_CAPACITY_MWP <= 0:
+        return None
+    ratio = (today_mwh / site.PLANT_DC_CAPACITY_MWP) / gti_cumm * 100
+    return round(ratio, 1) if ratio <= MAX_PLAUSIBLE_PR else None
+
+
 # ── KPIs ──────────────────────────────────────────────────────────────────────
 @router.get("/kpis", summary="Live plant KPIs")
 def get_kpis(db: Session = Depends(get_db)):
@@ -142,19 +191,7 @@ def get_kpis(db: Session = Depends(get_db)):
         wind_speed  = _f(wms[6] if wms else 0)
         humidity    = _f(wms[7] if wms else 0)
 
-        # Performance ratio, IEC 61724 energy form:
-        #   PR = (E / P0) / H_poa,  with G_stc = 1 kW/m2 so Yr is numerically H_poa.
-        # Both E and H accumulate to the same instant, so a part-finished day is
-        # still a valid ratio. No irradiation yet (before sunrise) -> no ratio,
-        # rather than a number divided by nearly zero.
-        # Not clamped. A ratio above 100% is a real signal, not something to
-        # hide: INSTALLED_CAPACITY_MW is the 15 MW AC rating, and referencing
-        # energy to AC capacity when the array is oversized reads high. Set
-        # INSTALLED_CAPACITY_MW to the DC nameplate (kWp) once it is known and
-        # this lands where it should.
-        pr = 0.0
-        if gti_cumm > 0.05 and today_mwh > 0 and site.PLANT_CAPACITY_MW > 0:
-            pr = (today_mwh / site.PLANT_CAPACITY_MW) / gti_cumm * 100
+        pr = performance_ratio(today_mwh, gti_cumm)
 
         # Grid availability as the SCADA reports it, not inferred.
         avail = db.execute(text(f"""
@@ -172,7 +209,7 @@ def get_kpis(db: Session = Depends(get_db)):
             "freshness": freshness.report(db, PLANT_METER),
             "today_energy":      {"value": today_mwh,  "unit": "MWh", "label": "Today's Energy",    "change": energy_change, "up": energy_up},
             "current_power":     {"value": current_mw, "unit": "MW",  "label": "Current Power",     "change": power_change,  "up": power_up},
-            "performance_ratio": {"value": round(pr, 1), "unit": "%", "label": "Performance Ratio", "change": None, "up": True},
+            "performance_ratio": {"value": pr, "unit": "%", "label": "Performance Ratio", "change": None, "up": True},
             "availability":      {"value": round(_f(avail), 1), "unit": "%", "label": "Availability", "change": None, "up": True},
             "monthly_energy":    {"value": monthly_mwh, "unit": "MWh", "label": "Monthly Energy"},
             "yearly_energy":     {"value": yearly_mwh,  "unit": "MWh", "label": "Yearly Energy"},
@@ -228,16 +265,19 @@ def _fallback_kpis():
 # A reading outside them would still be real, and the archive is not edited to
 # remove it - it is simply off the left or right edge of this one chart.
 TREND_START_MIN = 5 * 60 + 30     # 05:30
-TREND_END_MIN   = 19 * 60         # 19:00
-TREND_STEP_MIN  = 30              # one point every half hour
+TREND_END_MIN   = 19 * 60 + 30    # 19:30
+TREND_STEP_MIN  = 1               # one point a minute, matching the historian
 
 
-@router.get("/power-trend", summary="Half-hourly power and irradiance for a day")
+@router.get("/power-trend", summary="Per-minute power and irradiance for a day")
 def get_power_trend(
     date_: Optional[str] = Query(default=None, alias="date", description="YYYY-MM-DD"),
     db: Session = Depends(get_db),
 ):
-    """Half-hourly averages for one day, 05:30 to 19:00 plant-local time.
+    """Per-minute averages for one day, 05:30 to 19:30 plant-local time.
+
+    One point a minute, which is the historian's own cadence, so the line moves
+    as the plant does instead of stepping once every half hour.
 
     The day defaults to the latest the telemetry actually holds, not the wall
     clock, so the chart is never blank just because the archive stops yesterday.
@@ -247,9 +287,9 @@ def get_power_trend(
     05:30 to 10:29. Plotted against `TimeCol` the chart put the plant's
     sunrise at midnight and its peak at 4 a.m., which is what the client saw.
 
-    Every half-hour slot in the window is returned, in order. A slot the
-    archive has no reading for carries `power: null` - never 0.0, which would
-    draw a plant sitting idle at a time when nothing is actually known.
+    Every minute in the window is returned, in order. A minute the archive has
+    no reading for carries `power: null` - never 0.0, which would draw a plant
+    sitting idle at a time when nothing is actually known.
     """
     def _slots():
         m = TREND_START_MIN
@@ -286,8 +326,8 @@ def get_power_trend(
             r = by_slot.get(m)
             label = f"{m // 60:02d}:{m % 60:02d}"
             if r is None:
-                # No reading in this half hour. Null, so the line breaks here
-                # rather than dropping to the floor and back.
+                # No reading this minute. Null, so the line breaks here rather
+                # than dropping to the floor and back.
                 out.append({"hour": label, "power": None, "max_power": None,
                             "grid_power": None, "ghi": None})
                 continue

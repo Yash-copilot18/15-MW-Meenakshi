@@ -26,15 +26,23 @@ PPC block, and the reason the dashboard queries in this project are its own.
 from typing import Dict, List, Optional
 import re
 
-from app.config import get_installed_capacity_mw
+from app.config import get_installed_capacity_mw, get_dc_capacity_mwp
 
 # ── Identity ─────────────────────────────────────────────────────────────────
 SITE_NAME      = "15 MW Meenakshi"
 SITE_LOCATION  = "Sivagangai District, Tamil Nadu"
 SITE_SHORT     = "Meenakshi"
-# Nameplate, used for every performance-ratio calculation. Overridable with
+# The AC rating: what the inverters and the export meter are limited to, and
+# the figure the plant is named and sold by. Overridable with
 # INSTALLED_CAPACITY_MW so a re-rating does not need a code change.
 PLANT_CAPACITY_MW = get_installed_capacity_mw()
+
+# The DC array nameplate, which is larger - this plant clips at its AC rating
+# for hours on a clear day. Performance ratio references energy to THIS, not to
+# PLANT_CAPACITY_MW; see the measurement in app/config.py for where it comes
+# from. Everything else about the plant (its name, its capacity tiles, its
+# energy ceilings) stays on the AC rating.
+PLANT_DC_CAPACITY_MWP = get_dc_capacity_mwp()
 
 # Latitude/longitude of Sivagangai, used only for sunrise/sunset context.
 SITE_LAT = 9.8433
