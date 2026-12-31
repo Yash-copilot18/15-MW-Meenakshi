@@ -388,11 +388,22 @@ def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
     cols = body["columns"]
     rows_in = body["rows"]
     wb, buf = _book()
-    ws = wb.add_worksheet(f"{kind} Sheet")
+    # The tab is named for the report and nothing else: DGR, MGR, YGR. The
+    # workbook is the sheet, so "MGR Sheet" on the tab said "sheet" twice.
+    # The chart below reads the name back off the worksheet rather than
+    # spelling it again, so its formulas follow this line automatically.
+    ws = wb.add_worksheet(kind)
     fmt = report_excel.make_formats(wb)
 
     heading = "DATE" if kind != "YGR" else "MONTH"
-    headings = [heading] + [
+
+    # The clock window the day's averaged readings were taken over, beside the
+    # date it belongs to. Absent on the yearly sheet, whose rows are months.
+    times = [r.get("time") for r in rows_in]
+    show_time = any(times)
+    lead = [heading] + (["TIME"] if show_time else [])
+
+    headings = lead + [
         c["label"] + (f"\n({c['unit']})" if c["unit"] else "") for c in cols]
 
     # Each column is made wide enough for the widest thing in it: its longest
@@ -405,6 +416,14 @@ def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
         max((_text_px(r["label"]) for r in rows_in), default=0.0),
     ) + _CELL_PAD_PX
     period_px = min(max(period_px, _PERIOD_MIN_PX), _PERIOD_MAX_PX)
+
+    lead_px = [period_px]
+    if show_time:
+        time_px = max(
+            _widest_word("TIME", bold=True),
+            max((_text_px(t) for t in times if t), default=0.0),
+        ) + _CELL_PAD_PX
+        lead_px.append(min(max(time_px, _PERIOD_MIN_PX), _PERIOD_MAX_PX))
 
     param_px = []
     for i, col in enumerate(cols):
@@ -421,7 +440,7 @@ def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
         param_px.append(min(max(widest + _CELL_PAD_PX,
                                 _PARAM_MIN_PX), _PARAM_MAX_PX))
 
-    px = _widths(ws, [period_px] + param_px)
+    px = _widths(ws, lead_px + param_px)
 
     from_dt = report_excel.as_datetime(body["from"])
     to_dt   = report_excel.as_datetime(body["to"])
@@ -443,8 +462,13 @@ def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
     first_data = row
     for n, entry in enumerate(body["rows"]):
         even = n % 2 == 0
-        ws.write(row, 0, entry["label"], fmt["txt_even" if even else "txt_odd"])
-        for i, col in enumerate(cols, start=1):
+        cell = fmt["txt_even" if even else "txt_odd"]
+        ws.write(row, 0, entry["label"], cell)
+        if show_time:
+            when = entry.get("time")
+            ws.write(row, 1, when or "—",
+                     cell if when else fmt["na_even" if even else "na_odd"])
+        for i, col in enumerate(cols, start=len(lead_px)):
             if col["text"]:
                 shown = entry["texts"].get(col["name"])
                 ws.write(row, i, shown or "—",
@@ -458,18 +482,43 @@ def sheet_workbook(body: dict, kind: str) -> Tuple[str, bytes]:
                                 fmt["num_even" if even else "num_odd"])
         row += 1
 
-    # The period column stays put while the parameters scroll past it.
-    ws.freeze_panes(first_data, 1)
+    # The period column - and the time beside it - stay put while the seventy
+    # parameter columns scroll past them. COLUMNS ONLY: the row freeze is
+    # deliberately not set.
+    #
+    # Freezing the header too meant pinning rows 1-6, because Excel always
+    # freezes from row 1 down - there is no way to hold just the header row
+    # while the logo band scrolls away. That block is 154pt tall, about a
+    # quarter of an Excel window, and it sat there for the whole of a scroll
+    # through a month. The plant asked for the sheet to fit, and this is the
+    # only lever Excel offers.
+    #
+    # What this costs: on a 30-day MGR the column headings scroll out of sight.
+    # The DATE column staying put is the more useful half on a sheet this wide -
+    # seventy columns across, a row with no date on it is unreadable.
+    ws.freeze_panes(0, len(lead_px))
 
-    # Both closing lines span the same width, so they stack flush under the
-    # table instead of one being merged and the other overflowing across the
-    # A/B gridline.
-    note_span = min(len(cols), 8) + 1
+    # The period count that used to sit here ("1 period(s) archived.") is gone
+    # at the plant's request. It restated what the reader can already see - the
+    # rows are in front of them - and on a daily sheet it read as an odd thing
+    # to say about a single line.
+    note_span = min(len(cols), 8) + len(lead_px)
     row += 1
-    _merged_line(ws, row, note_span, f"{body['archived']} period(s) archived.", fmt["foot"])
-    ws.set_row(row, 16)
-    row += 2
     _merged_line(ws, row, note_span, workbook_layouts.generated_line(), fmt["under_table"])
 
     wb.close()
     return f"{kind}_Sheet_{body['from']}.xlsx", buf.getvalue()
+
+
+# ── No chart under the sheet ────────────────────────────────────
+#
+# A column chart used to sit below each sheet, drawing the day's inverters or
+# the period's totals, with a hidden "Chart Data" worksheet holding formulas
+# that pointed back at the table. The plant asked for the sheets alone, so both
+# are gone: these workbooks now hold exactly one worksheet - the sheet - and
+# every number in them is in the table the reader is looking at.
+#
+# Worth knowing if it is ever put back: the chart referenced the table by
+# FORMULA rather than restating the figures, which is why it needed that second
+# worksheet. A chart carrying its own copy of the numbers can drift from the
+# table above it, and the point of these books is that it cannot.

@@ -29,9 +29,12 @@ installation is started. If it is ever run as a service account, set
 REPORT_STORAGE_DIR to an explicit path - otherwise the reports would land in the
 service account's profile, where nobody would look for them.
 
-Nothing here ever overwrites. `unique_path` stamps the name to the second and,
-if that name is somehow taken, appends `_2`, `_3`, … until it is free; the file
-is then created with O_EXCL so two threads racing on one name cannot both win.
+By default nothing here overwrites. `unique_path` stamps the name to the second
+and, if that name is somehow taken, appends `_2`, `_3`, … until it is free; the
+file is then created with O_EXCL so two threads racing on one name cannot both
+win. The one exception is `save(..., replace=True)`, which the DGR/MGR/YGR
+sheets use so that re-exporting one date leaves one file instead of a pile of
+copies - see `save` for why that is safe for those three and for nothing else.
 
 Reports written before this layout are still found. `legacy_dirs()` lists the
 folders earlier versions wrote to - the project's own `15 MW Meenakshi Reports`,
@@ -69,6 +72,16 @@ CSV_DIR   = KIND_CSV
 # one folder and finds that equipment's exports together. Created on startup,
 # whether or not anything has been exported yet, so the four are always there.
 EQUIPMENT_FOLDERS = ("Inverter", "MFM", "IDT", "SMB")
+
+# The three generation reports get a folder each, for the same reason: a plant
+# accumulates one DGR a day, and mixed in with every other export they are hard
+# to find. They are NOT equipment - a parameter sheet covers the whole plant,
+# not one inverter - so they are listed apart and only joined where a folder
+# name is being resolved.
+SHEET_FOLDERS = ("DGR", "MGR", "YGR")
+
+# Every folder a workbook may be filed under.
+REPORT_FOLDERS = EQUIPMENT_FOLDERS + SHEET_FOLDERS
 
 _EXTENSIONS = {KIND_EXCEL: (".xlsx",), KIND_CSV: (".csv",)}
 
@@ -152,20 +165,22 @@ def _check_kind(kind: str) -> str:
 
 
 def equipment_dir(group: str) -> str:
-    """The folder a given equipment type's workbooks are filed in.
+    """The folder a group's workbooks are filed in - equipment or report.
 
     An unknown group falls back to the reports folder itself rather than
-    inventing a directory for it.
+    inventing a directory for it. That fallback is deliberately silent, which
+    is worth knowing: a misspelt group does not raise, it just files the report
+    one level up. `REPORT_FOLDERS` is the list a name has to be in.
     """
-    name = next((f for f in EQUIPMENT_FOLDERS
+    name = next((f for f in REPORT_FOLDERS
                  if f.lower() == str(group or "").strip().lower()), "")
     return os.path.join(root(), name) if name else root()
 
 
 def ensure_equipment_folders() -> List[str]:
-    """Create the four equipment folders if they are missing. Returns their paths."""
+    """Create the report folders if they are missing. Returns their paths."""
     made = []
-    for name in EQUIPMENT_FOLDERS:
+    for name in REPORT_FOLDERS:
         path = os.path.join(root(), name)
         try:
             os.makedirs(path, exist_ok=True)
@@ -178,9 +193,9 @@ def ensure_equipment_folders() -> List[str]:
 def subdir(kind: str = KIND_EXCEL, group: str = "") -> str:
     """The directory a kind is stored in.
 
-    A workbook goes in its equipment's folder when `group` names one. Every
-    other report, CSVs included, stays in the reports folder itself - no
-    folders beyond the four equipment ones.
+    A workbook goes in its own folder when `group` names one - its equipment,
+    or DGR/MGR/YGR for a generation sheet. Every other report, CSVs included,
+    stays in the reports folder itself.
     """
     _check_kind(kind)
     base = root()
@@ -261,10 +276,30 @@ def unique_path(kind: str, filename: str, group: str = "") -> str:
     return candidate
 
 
-def save(kind: str, filename: str, data: bytes, group: str = "") -> str:
-    """Write `data` to a fresh file in the store. Returns the absolute path.
+def save(kind: str, filename: str, data: bytes, group: str = "",
+         replace: bool = False) -> str:
+    """Write `data` to a file in the store. Returns the absolute path.
 
-    O_CREAT | O_EXCL fails rather than truncates, so if another thread created
+    `replace=False` (the default, and what every equipment report uses) never
+    touches an existing file: a clashing name gets `_2`, `_3`, so no report is
+    ever lost.
+
+    `replace=True` is the opposite bargain, and only the generation sheets take
+    it: one file per report, so exporting 01-12-2026 twice leaves one
+    `DGR_Sheet_01-12-2026.xlsx` rather than a pile of near-identical copies. The
+    previous export of THAT SAME report is overwritten and is gone. It is safe
+    for these three because the sheet is a pure function of the archive: the
+    same date re-exported is the same figures, so what is replaced is a copy,
+    not a record. That is NOT true of an ad-hoc equipment report, whose content
+    depends on the tags and window the operator chose, which is why this is a
+    per-call argument and not the module's behaviour.
+
+    The replace path writes to a temporary file in the same directory and then
+    `os.replace`s it over the target, so a crash mid-write cannot leave a
+    truncated workbook where a good one was: the swap is atomic, and until it
+    happens the old file is still whole.
+
+    On the default path, O_CREAT | O_EXCL fails rather than truncates, so if another thread created
     the same name between `unique_path` and here, the write is retried on the
     next free name instead of destroying that thread's report.
 
@@ -274,6 +309,43 @@ def save(kind: str, filename: str, data: bytes, group: str = "") -> str:
     directory"). The flag is absent on POSIX, hence the getattr.
     """
     binary = getattr(os, "O_BINARY", 0)
+
+    if replace:
+        directory = subdir(kind, group)
+        path = os.path.join(directory, filename)
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | binary, 0o644)
+            try:
+                os.write(fd, data)
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
+        except OSError as exc:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            # Replacing a workbook the operator has OPEN IN EXCEL fails here:
+            # Windows refuses to swap a file another process holds, and reports
+            # it as a bare "Access is denied", which tells the person at the
+            # screen nothing they can act on. Name the likely cause instead.
+            # The report that was already there is untouched - the swap never
+            # happened - so this is a refusal, not a loss.
+            denied = isinstance(exc, PermissionError) or \
+                getattr(exc, "winerror", None) in (5, 32)
+            if denied:
+                raise ReportStorageError(
+                    f"{os.path.basename(path)} is open in Excel, so it cannot be "
+                    f"replaced. Close it and export again. The existing file has "
+                    f"not been changed."
+                ) from exc
+            raise ReportStorageError(
+                f"Cannot write the report to {path}: {exc.strerror or exc}"
+            ) from exc
+        logger.info("Report saved (replacing) -> %s (%d bytes)", path, len(data))
+        return path
+
     last: Optional[OSError] = None
     for _ in range(5):
         path = unique_path(kind, filename, group)
@@ -330,15 +402,24 @@ def resolve(kind: str, filename: str) -> str:
 def _search_dirs(kind: str) -> List[str]:
     """Every directory a stored report of this kind may be in, newest layout first.
 
-    A workbook now lives in its equipment's folder, but earlier ones sit in the
-    reports folder itself and older ones still in the project. All are searched,
-    so nothing that was ever exported becomes unreachable.
+    A workbook now lives in its own folder, but earlier ones sit in the reports
+    folder itself and older ones still in the project. All are searched, so
+    nothing that was ever exported becomes unreachable.
+
+    Order matters, because `listing` keeps the FIRST file it meets under a given
+    name and skips the rest. The folders therefore come before the reports
+    folder: when the same name exists in both - which is exactly what happens to
+    a report exported before it had a folder and again after - the current copy
+    is the one listed, not the leftover one a level up. This used to read `base`
+    first, against what this docstring says, and the effect was that a freshly
+    filed report could be invisible in the listing while a stale namesake in the
+    reports folder stood in for it.
     """
     base = subdir(kind)
     if kind != KIND_EXCEL:
         return [base] + legacy_dirs()
-    return ([base]
-            + [os.path.join(root(), name) for name in EQUIPMENT_FOLDERS]
+    return ([os.path.join(root(), name) for name in REPORT_FOLDERS]
+            + [base]
             + legacy_dirs())
 
 

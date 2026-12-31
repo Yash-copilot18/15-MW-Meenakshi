@@ -12,15 +12,17 @@ API cannot disagree about what a date looks like.
 """
 
 import logging
+import os
 from calendar import monthrange
 from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
-from app.services import dgr_sheet, generation, report_excel
+from app.services import dgr_sheet, generation, report_excel, report_store
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +128,8 @@ def sheet_monthly(month: Optional[int] = Query(None, ge=1, le=12),
     last = monthrange(year, month)[1]
     return dgr_sheet.sheet(rows, f"Monthly Generation Report - "
                                  f"{generation.MONTHS[month - 1]} {year}",
-                           date(year, month, 1), date(year, month, last), db)
+                           date(year, month, 1), date(year, month, last), db,
+                           show_time=False)
 
 
 @router.get("/sheet/yearly", summary="DGR parameter sheet - twelve rows")
@@ -140,34 +143,129 @@ def sheet_yearly(year: Optional[int] = Query(None, ge=2000, le=2100),
 
 @router.get("/sheet/daily/excel", summary="Parameter sheet for a day as a workbook")
 def sheet_daily_excel(date_: str = Query(None, alias="date"),
+                      save_only: bool = Query(
+                          False,
+                          description="File the workbook in the plant's reports folder and answer with its path, instead of downloading it."),
                       db: Session = Depends(get_db)):
     from app.services import generation_excel
-    return _book(*generation_excel.sheet_workbook(sheet_daily(date_, db), "DGR"))
+    body = sheet_daily(date_, db)
+    return _book(*generation_excel.sheet_workbook(body, "DGR"),
+                 meta=_sheet_meta(body, "DGR"), group="DGR", save_only=save_only)
 
 
 @router.get("/sheet/monthly/excel", summary="Parameter sheet for a month as a workbook")
 def sheet_monthly_excel(month: Optional[int] = Query(None, ge=1, le=12),
+                      save_only: bool = Query(
+                          False,
+                          description="File the workbook in the plant's reports folder and answer with its path, instead of downloading it."),
                         year: Optional[int] = Query(None, ge=2000, le=2100),
                         db: Session = Depends(get_db)):
     from app.services import generation_excel
-    return _book(*generation_excel.sheet_workbook(
-        sheet_monthly(month, year, db), "MGR"))
+    body = sheet_monthly(month, year, db)
+    return _book(*generation_excel.sheet_workbook(body, "MGR"),
+                 meta=_sheet_meta(body, "MGR"), group="MGR", save_only=save_only)
 
 
 @router.get("/sheet/yearly/excel", summary="Parameter sheet for a year as a workbook")
 def sheet_yearly_excel(year: Optional[int] = Query(None, ge=2000, le=2100),
+                      save_only: bool = Query(
+                          False,
+                          description="File the workbook in the plant's reports folder and answer with its path, instead of downloading it."),
                        db: Session = Depends(get_db)):
     from app.services import generation_excel
-    return _book(*generation_excel.sheet_workbook(sheet_yearly(year, db), "YGR"))
+    body = sheet_yearly(year, db)
+    return _book(*generation_excel.sheet_workbook(body, "YGR"),
+                 meta=_sheet_meta(body, "YGR"), group="YGR", save_only=save_only)
 
 
-def _book(filename: str, blob: bytes) -> Response:
+def _book(filename: str, blob: bytes, meta: Optional[dict] = None,
+          group: str = "", save_only: bool = False):
+    """Send the workbook to the browser, and keep a copy in the plant's folder.
+
+    These exports used to stream and nothing more, so the only copy was whatever
+    the browser dropped loose in Downloads, mixed in with everything else the
+    machine had downloaded. They now land beside every other report this plant
+    produces, in `Downloads/15 MW Meenakshi Reports/` - the same folder the
+    Reports module writes to, not a second one of their own.
+
+    Each report gets its own subfolder - `DGR`, `MGR`, `YGR` - beside the
+    equipment ones, because a plant produces a DGR every day and they are hard
+    to pick out of a folder holding every other export too. The folders are
+    created on startup, so they are there before the first export.
+
+    A workbook with no `group` still goes in the reports folder itself. The
+    fallback in `report_store.equipment_dir` is silent, so a group it does not
+    recognise files the report one level up rather than failing - which is why
+    `report_store.SHEET_FOLDERS` and the `kind` passed here have to agree.
+
+    A failure to store does NOT fail the download. The Reports module answers
+    507 when it cannot keep a workbook, because durable storage is the whole
+    point of that endpoint; here the point is the file in the operator's hands,
+    and refusing to hand it over because the server could not also file a copy
+    would be the worse failure. It is logged, and `X-Report-Stored` says plainly
+    whether the copy was kept, so nothing has to assume it was.
+
+    By default the workbook is also sent to the browser. `save_only` files it
+    and answers with WHERE it went instead of the bytes, so the browser never
+    starts a download and never leaves its own copy loose in Downloads beside
+    the filed one. That second copy was the whole complaint: two identical
+    workbooks, and the untidy one is the one the operator opens.
+
+    The cost of `save_only` is worth stating: the file is written on the machine
+    running this backend. Someone opening the dashboard from a DIFFERENT
+    computer gets the confirmation but no file of their own - they have to reach
+    the plant folder over the network or on the machine itself. For the plant PC
+    this is exactly right; for a remote operator it is not.
+    """
+    stored = ""
+    why = ""
+    try:
+        # replace=True: one file per report. Re-exporting a date replaces that
+        # date's workbook instead of adding `_2`, `_3` beside it.
+        stored = report_store.save(report_store.KIND_EXCEL, filename, blob,
+                                   group=group, replace=bool(group))
+        if meta:
+            report_store.record(os.path.basename(stored), meta)
+    except report_store.ReportStorageError as exc:
+        why = str(exc)
+        logger.error("Generation workbook %s could not be stored: %s", filename, exc)
+
+    if save_only:
+        if not stored:
+            # Nothing was downloaded and nothing was kept: there is no copy of
+            # this report anywhere. That is a failure, and saying "saved" would
+            # be a lie, so it is reported as one.
+            # The reason reaches the screen. "See the server log" is no use to
+            # an operator who cannot read it, and the commonest cause here -
+            # the workbook being open in Excel - is something only they can fix.
+            raise HTTPException(
+                507, detail=why or f"{filename} could not be saved.")
+        return JSONResponse({
+            "filename":  os.path.basename(stored),
+            "directory": os.path.dirname(stored),
+            "path":      stored,
+            "bytes":     len(blob),
+        })
+
     return Response(
         content=blob,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"',
-                 "X-Report-Filename": filename},
+                 "X-Report-Filename": filename,
+                 "X-Report-Stored": os.path.basename(stored) if stored else "",
+                 "X-Report-Directory": os.path.dirname(stored) if stored else ""},
     )
+
+
+def _sheet_meta(body: dict, kind: str) -> dict:
+    """What the Reports listing shows about a stored parameter sheet."""
+    rows = body.get("rows") or []
+    return {
+        "category": kind,
+        "period":   f"{body.get('from', '')} to {body.get('to', '')}",
+        "rows":     len(rows),
+        "sheets":   [{"name": f"{kind} Sheet", "records": len(rows)}],
+    }
 
 
 def _default_period(db: Session, month: Optional[int], year: Optional[int]):
