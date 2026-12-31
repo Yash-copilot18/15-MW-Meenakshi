@@ -624,9 +624,27 @@ export const fetchMonthlySheet = (month, year) =>
   api.get('/api/v1/generation/sheet/monthly', { params: { month, year } })
 export const fetchYearlySheet  = (year)  => api.get('/api/v1/generation/sheet/yearly', { params: { year } })
 
+// `save_only` means the backend FILES the workbook in the plant's reports
+// folder and answers with its path, instead of streaming it. The button used to
+// be a plain link, which downloaded the file - and the browser then kept its own
+// copy loose in Downloads beside the filed one, as `DGR_Sheet_… (2)`, `(3)`.
+// Two identical workbooks, and the untidy one was the one that got opened.
+//
+// These still return a URL, so anything that genuinely wants the bytes can link
+// to it; the page no longer does.
 export const dailySheetExcelUrl = (date) =>
   `${api.defaults.baseURL}/api/v1/generation/sheet/daily/excel${date ? `?date=${date}` : ''}`
 export const monthlySheetExcelUrl = (month, year) =>
   `${api.defaults.baseURL}/api/v1/generation/sheet/monthly/excel?month=${month}&year=${year}`
 export const yearlySheetExcelUrl = (year) =>
   `${api.defaults.baseURL}/api/v1/generation/sheet/yearly/excel?year=${year}`
+
+export const saveDailySheetExcel = (date) =>
+  api.get('/api/v1/generation/sheet/daily/excel',
+          { params: { save_only: true, ...(date ? { date } : {}) } })
+export const saveMonthlySheetExcel = (month, year) =>
+  api.get('/api/v1/generation/sheet/monthly/excel',
+          { params: { save_only: true, month, year } })
+export const saveYearlySheetExcel = (year) =>
+  api.get('/api/v1/generation/sheet/yearly/excel',
+          { params: { save_only: true, year } })

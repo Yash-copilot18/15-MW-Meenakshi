@@ -29,7 +29,7 @@ import { useFetch } from '../../hooks/useFetch'
 import {
   fetchGenerationYears, fetchGenerationMonths,
   fetchDailySheet, fetchMonthlySheet, fetchYearlySheet,
-  dailySheetExcelUrl, monthlySheetExcelUrl, yearlySheetExcelUrl,
+  saveDailySheetExcel, saveMonthlySheetExcel, saveYearlySheetExcel,
 } from '../../services/api'
 
 const VIEWS = [
@@ -45,7 +45,7 @@ const REFRESH = { DAILY: 60_000, PERIOD: 300_000 }
 
 function Message({ busy, error, empty }) {
   if (busy) return <div className="flex items-center gap-2 py-8 justify-center text-ge-text3"><Spinner /> Reading the archive…</div>
-  if (error) return <div className="py-8 text-center text-red-400 text-[12px]">{error}</div>
+  if (error) return <div className="py-8 text-center text-ge-danger text-[12px]">{error}</div>
   if (empty) return <div className="py-8 text-center text-ge-text3 text-[12px]">Nothing archived for this period.</div>
   return null
 }
@@ -111,15 +111,53 @@ export default function DGRReports() {
     },
   )
 
-  const excelUrl = view === 'daily' ? dailySheetExcelUrl(date || undefined)
-    : view === 'monthly' ? monthlySheetExcelUrl(month, year)
-      : yearlySheetExcelUrl(year)
+  // Exporting FILES the workbook in the plant's reports folder; it does not
+  // download. A download left the browser's own copy loose in Downloads beside
+  // the filed one, which is the copy that got opened.
+  //
+  // A SUCCESSFUL export says nothing on the page - no banner naming the file
+  // and its folder. The only sign is the button itself: "Saving…", then "Saved"
+  // for a moment, then back to "Excel". The operator exports the same folder
+  // every day and does not need to be told where it went each time.
+  //
+  // A FAILURE still speaks up. Staying silent there would be the one genuinely
+  // bad outcome: the button would look identical whether the workbook was
+  // filed or lost, and nothing downloads any more to give the game away.
+  const [failed, setFailed] = React.useState('')
+  const [saving, setSaving] = React.useState(false)
+  const [justSaved, setJustSaved] = React.useState(false)
+  const flashTimer = React.useRef(null)
+
+  // The timer must not fire into an unmounted page, and a stale failure must
+  // not outlive the period it belonged to.
+  React.useEffect(() => () => clearTimeout(flashTimer.current), [])
+  React.useEffect(() => { setFailed(''); setJustSaved(false) },
+                  [view, date, month, year])
+
+  const exportExcel = async () => {
+    setSaving(true)
+    setFailed('')
+    setJustSaved(false)
+    clearTimeout(flashTimer.current)
+    try {
+      view === 'daily' ? await saveDailySheetExcel(date || undefined)
+        : view === 'monthly' ? await saveMonthlySheetExcel(month, year)
+          : await saveYearlySheetExcel(year)
+      setJustSaved(true)
+      flashTimer.current = setTimeout(() => setJustSaved(false), 2000)
+    } catch (err) {
+      // The response interceptor rejects with a plain Error carrying the
+      // backend's `detail`, so that lands in `err.message`.
+      setFailed(err?.message || 'Export failed')
+    } finally {
+      setSaving(false)
+    }
+  }
 
   return (
     <>
       <PageHeader
         title="Generation Reports"
-        subtitle="Plant parameter sheet — daily, monthly and yearly"
       >
         <div className="flex gap-1">
           {VIEWS.map(v => (
@@ -175,12 +213,21 @@ export default function DGRReports() {
             </FormGroup>
           )}
           <FormGroup label="Export">
-            <a className="btn btn-outline" href={excelUrl}>
-              <MdFileDownload className="text-base" /> Excel
-            </a>
+            <button type="button" className="btn btn-outline"
+                    onClick={exportExcel} disabled={saving}>
+              <MdFileDownload className="text-base" />
+              {saving ? 'Saving…' : justSaved ? 'Saved' : 'Excel'}
+            </button>
           </FormGroup>
         </FormRow>
       </div>
+
+      {failed && (
+        <div className="mb-4 rounded-lg border border-red-400/40 bg-red-500/10
+                        px-4 py-2 text-sm text-red-300">
+          Could not save the workbook: {failed}
+        </div>
+      )}
 
       <div className="card">
         <div className="flex items-center justify-between">
@@ -201,22 +248,75 @@ export default function DGRReports() {
   )
 }
 
+/* ── No charts on this page ─────────────────────────────── */
+// DGR, MGR and YGR are the plant's parameter SHEETS, and the plant asked for
+// the sheets alone. The bar chart and the energy-flow diagram that used to sit
+// above the table are gone, here and from the workbooks.
+//
+// The components themselves still exist in components/Charts/ReportCharts.jsx,
+// unimported, so putting them back is the import plus the one render line -
+// nothing here has to be rebuilt. The dashboard's own charts are untouched;
+// this was only ever about the three report sheets.
+
 /* ── The table ───────────────────────────────────────────────────────────── */
 // Seventy-two columns will not fit the window, so it scrolls sideways with the
 // period column pinned — the same shape the workbook freezes to.
 
 function SheetTable({ sheet, firstLabel }) {
+  // The clock window the averaged readings were taken over, shown beside the
+  // date. The yearly sheet's rows are months, so it carries none and the
+  // column is left out rather than drawn empty.
+  const showTime = (sheet.rows || []).some(r => r.time)
+
+  // Two pinned columns, so the second has to start exactly where the first
+  // ends. A hardcoded offset cannot: the date column is laid out by the table,
+  // not by its min-width, and it comes out wider than any guess. Pinned at the
+  // wrong offset the time column rides over the date while the table scrolls
+  // sideways, which is the flicker at the seam. So measure the date header and
+  // pin the time column to that, re-measuring whenever it changes.
+  const dateRef = React.useRef(null)
+  const [dateWidth, setDateWidth] = React.useState(0)
+
+  React.useLayoutEffect(() => {
+    const el = dateRef.current
+    if (!el || !showTime) return undefined
+    const measure = () => setDateWidth(el.getBoundingClientRect().width)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [showTime, sheet])
+
+  // A pixel of overlap rather than an exact join: at fractional scroll offsets
+  // a seam between two pinned cells lets the scrolling content show through as
+  // a flickering hairline. The date column sits above, so the overlap is
+  // covered rather than seen.
+  const timePin = dateWidth
+    ? { left: `${Math.max(dateWidth - 1, 0)}px` }
+    : { left: 0, visibility: 'hidden' }
+
   return (
     <div className="overflow-x-auto border border-ge-border2 rounded">
       <table className="text-[11px] border-collapse min-w-full">
         <thead>
           <tr className="bg-ge-elevated">
-            <th className="sticky left-0 z-20 bg-ge-elevated text-left font-semibold
+            <th ref={dateRef}
+                className="sticky left-0 z-30 bg-ge-elevated text-left font-semibold
                            text-ge-text2 uppercase tracking-wider px-2.5 py-2
                            border-r border-ge-border whitespace-nowrap
                            min-w-[132px]">
               {firstLabel}
             </th>
+            {showTime && (
+              <th style={timePin}
+                  className="sticky z-20 bg-ge-elevated text-left
+                             font-semibold text-ge-text2 uppercase tracking-wider
+                             px-2.5 py-2 border-r border-ge-border
+                             whitespace-nowrap min-w-[110px]">
+                Time
+              </th>
+            )}
             {sheet.columns.map(c => (
               <th key={c.name}
                   className="text-right font-semibold text-ge-text2 px-2.5 py-2
@@ -233,12 +333,21 @@ function SheetTable({ sheet, firstLabel }) {
         <tbody>
           {sheet.rows.map((r, i) => (
             <tr key={r.label} className={i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}>
-              <td className={`sticky left-0 z-10 px-2.5 py-1.5 font-medium
+              <td className={`sticky left-0 z-20 px-2.5 py-1.5 font-medium
                               text-ge-text1 border-r border-ge-border
                               whitespace-nowrap min-w-[132px]
                               ${i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}`}>
                 {r.label}
               </td>
+              {showTime && (
+                <td style={timePin}
+                    className={`sticky z-10 px-2.5 py-1.5
+                                text-ge-text2 border-r border-ge-border
+                                whitespace-nowrap min-w-[110px] tabular-nums
+                                ${i % 2 ? 'bg-ge-surface' : 'bg-ge-card'}`}>
+                  {r.time || '—'}
+                </td>
+              )}
               {sheet.columns.map(c => (
                 <td key={c.name}
                     className="text-right px-2.5 py-1.5 tabular-nums
