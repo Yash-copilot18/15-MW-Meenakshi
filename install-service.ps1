@@ -34,6 +34,7 @@ param(
     [int]    $Port = 8001,
     [string] $Bind = "0.0.0.0",
     [string] $User = "$env:USERDOMAIN\$env:USERNAME",
+    [switch] $BuildOnStart,
     [switch] $Status,
     [switch] $Uninstall
 )
@@ -153,6 +154,27 @@ if (-not (Test-Path $serve)) { throw "serve.ps1 is missing from $root." }
 if (-not (Test-Path (Join-Path $root "Backend\venv\Scripts\python.exe"))) { throw "Backend\venv is missing. Run setup.ps1 first." }
 if (-not (Test-Path (Join-Path $root "Backend\.env")))                    { throw "Backend\.env is missing. Run setup.ps1 first." }
 
+# The task REUSES the built front-end; it does not build one at boot.
+#
+# This used to register serve.ps1 with no -SkipBuild, which meant every start -
+# including every unattended start at 3am after a power cut - ran `npm run
+# build` first. That makes a plant's dashboard depend, at boot, on Node, on
+# node_modules being intact, and on a build succeeding with nobody watching.
+# Any one of those failing left the machine with no dashboard until someone
+# noticed. A production start should do as little as possible, and a build is
+# not part of serving.
+#
+# So the build happens once, here, before the task is registered - and if there
+# is no dist, this refuses to install rather than registering a task that will
+# fail at boot. Pass -BuildOnStart to go back to the old behaviour.
+$dist = Join-Path $root "Frontend\dist\index.html"
+if (-not $BuildOnStart -and -not (Test-Path $dist)) {
+    throw ("Frontend\dist is missing, so there is nothing for the service to serve.`n" +
+           "Build it once on a machine that has Node:  cd Frontend; npm run build`n" +
+           "or copy a built dist in, then run this again.")
+}
+$serveArgs = if ($BuildOnStart) { "" } else { " -SkipBuild" }
+
 Say "Folder   : $root"
 Say "Runs as  : $User"
 Say "Port     : $Port   bind $Bind"
@@ -170,7 +192,7 @@ if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
 
 $action = New-ScheduledTaskAction `
     -Execute "powershell.exe" `
-    -Argument "-ExecutionPolicy Bypass -NoProfile -NonInteractive -File `"$serve`" -Port $Port -Bind $Bind" `
+    -Argument "-ExecutionPolicy Bypass -NoProfile -NonInteractive -File `"$serve`" -Port $Port -Bind $Bind$serveArgs" `
     -WorkingDirectory $root
 
 # At startup is the one that matters. At logon as well, so that a machine
